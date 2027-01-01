@@ -101,7 +101,7 @@
 
 - **强制后量子密钥交换**：勾选后给核心加 `--require-pq`，只允许混合密钥交换 X25519MLKEM768，协商不到就中止并报错；端点签名仍是传统算法。
 - **UDP 转发（SOCKS5）**：关闭后代理切换为仅 TCP 的 L4 引擎（`l4-socks`）：每个 TCP 连接直接打开一条 HTTP/3 CONNECT 流、CPU 占用更低、仅支持 HTTP/3，并忽略 **隧道 MTU** 与 **TLS 服务器名（SNI）**（核心使用固定 SNI）。监听地址、端口、认证、接入点/端口、后量子开关与代理 DNS 设置照常生效，没有 `--always-reconnect`。
-- **TCP 拥塞控制**：可选 `不修改`、`BBR`、`CUBIC`、`Reno`。启动时检查 `/proc/sys/net/ipv4/tcp_available_congestion_control`，内核支持才写入；选到不支持的算法或非法名称时报 `invalid_congestion`。它影响路由器内核 TCP（HTTP/2 传输与其他 TCP 流量）；HTTP/3 的 QUIC 拥塞控制由上游核心固定为 Reno，无法在此选择。
+- **TCP 拥塞控制**：可选 `不修改`、`BBR`、`CUBIC`、`Reno`，只在传输选 HTTP/2 时出现（HTTP/3 下隐藏并沿用内核默认）。启动时检查内核可用算法，不支持就记录一条警告并保持默认（BBR 需先安装 `kmod-tcp-bbr`），只有非法名称才报 `invalid_congestion`。HTTP/3 的 QUIC 拥塞控制由上游核心固定为 Reno，无法在此选择。
 - **出口地区**：上游 go 版核心没有选择 WARP 出口地区的接口，也不提供按国家切换节点；usque-app 的做法需要借助云端临时辅助节点先建立连接再迁移，路由器上无法实现。本插件只显示检测得到的实际出口 IP、地区与 Cloudflare 机房代码，不做地区选择。
 
 ## 本地代理与认证
@@ -211,7 +211,7 @@ logread -e usque
 
 若显示进程运行但检测失败，先检查实际代理地址、端口、TUN 路由与外部网络。更改监听地址可能向其他可达客户端开放无认证代理，仅在可信网络使用并限制防火墙。若超时或全部失败而其他网站正常，可在 **传输** 里把 HTTP/3 换成 HTTP/2 再测，排除 UDP 被限的情况；检测成功后概览会显示出口 IP、地区和 Cloudflare 机房代码，未测或失败时显示 `-`。
 
-启动报错时可按提示处理：`invalid_congestion` 表示所选 TCP 拥塞控制内核不支持，改回 `不修改` 或换可用算法；`dns_helper_missing` 表示未安装 `https-dns-proxy`，安装它或把 **LAN DNS 加密** 改回 `关闭`；`invalid_dns` 表示代理 DNS 模式、DNS 服务器或 DoH 地址不合法。端点订阅下载失败时检查订阅地址是否可达、是否为 `https://` 以及列表里是否有合法公网地址。
+启动报错时可按提示处理：`invalid_congestion` 表示 TCP 拥塞控制填了非法名称，改回 `不修改`；内核不支持所选算法时只会记一条日志警告并保持默认，不会拒绝启动；`dns_helper_missing` 表示未安装 `https-dns-proxy`，安装它或把 **LAN DNS 加密** 改回 `关闭`；`invalid_dns` 表示代理 DNS 模式、DNS 服务器或 DoH 地址不合法。端点订阅下载失败时检查订阅地址是否可达、是否为 `https://` 以及列表里是否有合法公网地址。
 
 ## 维护与文档
 

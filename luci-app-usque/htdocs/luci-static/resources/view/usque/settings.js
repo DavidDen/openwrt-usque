@@ -329,7 +329,9 @@ return view.extend({
 		o.value('reno', _('Reno · TCP'));
 		o.default = 'default';
 		o.rmempty = false;
-		o.description = _('Sets the router kernel TCP congestion control when the service starts. It affects the HTTP/2 (TCP) transport and other router TCP traffic. HTTP/3 uses QUIC inside the usque core, which only implements Reno and cannot be changed here.');
+		o.depends({ mode: 'socks', transport: 'h2', proxy_udp: '1' });
+		o.depends({ mode: 'tun', transport: 'h2' });
+		o.description = _('Sets the router kernel TCP congestion control when the service starts. It only matters for the HTTP/2 (TCP) transport, so it is hidden for HTTP/3 and the kernel default is used there. If the kernel lacks the chosen algorithm, the service keeps the default and logs a warning instead of failing.');
 
 		o = s.taboption('advanced', form.Value, 'endpoint_sub_url', _('Endpoint subscription URL'));
 		o.placeholder = 'https://example.com/endpoints.txt';

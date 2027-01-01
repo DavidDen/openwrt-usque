@@ -161,10 +161,10 @@ start_service() {
 		return 1
 		;;
 	esac
-	apply_tcp_congestion "$tcp_congestion" || {
-		fail_start invalid_congestion
-		return 1
-	}
+	# 内核不支持时只警告不拦启动：拥塞控制是调优项，不值得因此拒服务
+	if ! apply_tcp_congestion "$tcp_congestion"; then
+		logger -t usque "TCP congestion control '$tcp_congestion' is unavailable on this kernel; keeping the default (install kmod-tcp-bbr for BBR)"
+	fi
 	use_ipv6=0
 	conf=$USQUE_CONF
 	if [ "$transport" = h2 ]; then
