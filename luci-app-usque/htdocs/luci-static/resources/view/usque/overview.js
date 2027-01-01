@@ -169,7 +169,9 @@ return view.extend({
 										? _('LAN IPv4 + DNS')
 										: _('LAN IPv4 protected')
 							: _('Waiting for TUN')
-						: _('Manual TUN access')
+						: st.dns_routing
+							? _('LAN DNS only')
+							: _('Manual TUN access')
 					: st.mode === 'l4-socks'
 						? _('Local SOCKS5 (L4)')
 						: _('Local SOCKS5')

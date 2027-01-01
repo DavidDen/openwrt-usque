@@ -6,7 +6,11 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-usque
 PKG_VERSION:=2026.12.29
-PKG_RELEASE:=9
+<<<<<<< HEAD
+PKG_RELEASE:=10
+=======
+PKG_RELEASE:=8
+>>>>>>> main
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)
 PKG_BUILD_DEPENDS:=luci-base/host
 PKG_LICENSE:=GPL-3.0-only

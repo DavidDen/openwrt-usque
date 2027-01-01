@@ -100,10 +100,18 @@ resolver_start() {
 			return 1
 		}
 	else
-		dnsmasq --conf-file=/dev/null --pid-file="$USQUE_DNS_PID" --port="$USQUE_DNS_PORT" \
+		# 明文上游可指定（LAN DNS 上游），如 1.1.1.1:53；未配置时用 Cloudflare 默认
+		set -- --conf-file=/dev/null --pid-file="$USQUE_DNS_PID" --port="$USQUE_DNS_PORT" \
 			--interface="$lan" --except-interface=lo --bind-dynamic \
-			--no-resolv --no-hosts --cache-size=0 --all-servers \
-			--server="$USQUE_DNS_UPSTREAM" --server="$USQUE_DNS_UPSTREAM2" 9>&- || return 1
+			--no-resolv --no-hosts --cache-size=0 --all-servers
+		for entry in $(plain_upstreams); do
+			case "$entry" in
+			*'#'*) set -- "$@" --server="$entry" ;;
+			*:*) set -- "$@" --server="${entry%%:*}#${entry##*:}" ;;
+			*) set -- "$@" --server="$entry" ;;
+			esac
+		done
+		dnsmasq "$@" 9>&- || return 1
 	fi
 	# BusyBox 的 sleep 不吃小数，按秒重试
 	i=0
@@ -131,24 +139,48 @@ nft_dns_off() {
 	nft delete chain inet usque dnsout > /dev/null 2>&1 || true
 }
 
+# 明文上游列表：取 usque.main.lan_dns_plain（IPv4，可带 :端口 / #端口），
+# 无效或未配置时退回 Cloudflare 默认；每行一个条目
+plain_upstreams() {
+	list=$(uci -q get usque.main.lan_dns_plain 2> /dev/null || true)
+	valid_dns_upstream_list "$list" || list=
+	if [ -n "$list" ]; then
+		printf '%s\n' "$list" | tr ' ,' '\n\n' | grep -v '^$'
+	else
+		printf '%s\n%s\n' "$USQUE_DNS_UPSTREAM" "$USQUE_DNS_UPSTREAM2"
+	fi
+}
+
 # 隧道解析器自己出网也要打标，否则会走原默认路由，等于没做。
-# LAN IPv6 接管时，IPv6 的 53 端口查询同样改写到本地解析器。
+# 打标目的地址跟随明文上游列表；IPv6 的 53 端口查询同样改写到本地解析器——
+# 设备常会拿 RA 下发的 IPv6 DNS，不劫持就是明文泄漏，与 LAN IPv6 接管无关。
 nft_dns_on() {
 	nft_dns_off
+	dns_ips=
+	for entry in $(plain_upstreams); do
+		case "$entry" in
+		*'#'*) addr=${entry%%#*} ;;
+		*:*) addr=${entry%%:*} ;;
+		*) addr=$entry ;;
+		esac
+		case ", $dns_ips," in *", $addr,"*) : ;; *)
+			if [ -n "$dns_ips" ]; then dns_ips="$dns_ips, $addr"; else dns_ips=$addr; fi
+			;;
+		esac
+	done
 	nft -f - << EOF
 table inet usque {
 	chain dnsnat {
 		type nat hook prerouting priority dstnat - 10; policy accept;
 		iifname "$lan" meta nfproto ipv4 udp dport 53 redirect to :$USQUE_DNS_PORT
 		iifname "$lan" meta nfproto ipv4 tcp dport 53 redirect to :$USQUE_DNS_PORT
-$(if [ "$lan6" = 1 ]; then
-printf '		iifname "%s" meta nfproto ipv6 udp dport 53 redirect to :%s\n		iifname "%s" meta nfproto ipv6 tcp dport 53 redirect to :%s\n' "$lan" "$USQUE_DNS_PORT" "$lan" "$USQUE_DNS_PORT"
-fi)
+		iifname "$lan" meta nfproto ipv6 udp dport 53 redirect to :$USQUE_DNS_PORT
+		iifname "$lan" meta nfproto ipv6 tcp dport 53 redirect to :$USQUE_DNS_PORT
 	}
 	chain dnsout {
 		type route hook output priority mangle; policy accept;
-		ip daddr { $USQUE_DNS_UPSTREAM, $USQUE_DNS_UPSTREAM2 } udp dport 53 meta mark set $USQUE_MARK
-		ip daddr { $USQUE_DNS_UPSTREAM, $USQUE_DNS_UPSTREAM2 } tcp dport 53 meta mark set $USQUE_MARK
+		ip daddr { $dns_ips } udp dport 53 meta mark set $USQUE_MARK
+		ip daddr { $dns_ips } tcp dport 53 meta mark set $USQUE_MARK
 	}
 }
 EOF

@@ -179,6 +179,40 @@ valid_dns_list() {
 	done
 }
 
+# 隧道解析器的明文上游：IPv4 地址，可带 :端口 或 #端口
+valid_dns_upstream() {
+	local addr=$1 port= sep=0
+	case "$addr" in
+	*'#'*)
+		port=${addr##*#}
+		addr=${addr%%#*}
+		sep=1
+		;;
+	*':'*)
+		port=${addr##*:}
+		addr=${addr%%:*}
+		sep=1
+		;;
+	esac
+	valid_ipv4 "$addr" || return 1
+	# 带了分隔符就必须给出合法端口，"1.1.1.1:" 不合法
+	[ "$sep" = 0 ] && return 0
+	[ -n "$port" ] || return 1
+	valid_port "$port"
+}
+
+valid_dns_upstream_list() {
+	local item oldifs
+	oldifs=$IFS
+	IFS=' ,'
+	# shellcheck disable=SC2086
+	set -- $1
+	IFS=$oldifs
+	for item in "$@"; do
+		valid_dns_upstream "$item" || return 1
+	done
+}
+
 lan_in_zone() {
 	local zone_index zone_name devices networks network device
 	zone_index=0
@@ -266,7 +300,7 @@ read_route_state() {
 	if [ "$state_route_lan" = 1 ] || [ "$state_route_lan6" = 1 ]; then
 		valid_endpoint "$state_endpoint" || return 1
 	fi
-	[ "$state_route_dns" = 1 ] && [ "$state_route_lan" != 1 ] && [ "$state_route_lan6" != 1 ] && return 1
+	# DNS 接管可以独立于流量接管（第 5/7 字段全为 0 且第 6 字段为 1）
 	return 0
 }
 

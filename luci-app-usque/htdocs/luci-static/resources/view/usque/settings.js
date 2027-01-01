@@ -158,26 +158,44 @@ return view.extend({
 		o.validate = self.validateInterface;
 		o.description = _('Use a device in the firewall LAN zone, normally br-lan.');
 
-		o = s.taboption('tun', form.Flag, 'route_dns', _('Route LAN DNS into the tunnel'));
+		o = s.taboption('tun', form.Flag, 'route_dns', _('Hijack LAN DNS into the tunnel'));
 		o.retain = true;
-		o.depends({ mode: 'tun', route_lan: '1' });
-		o.depends({ mode: 'tun', route_lan6: '1' });
+		o.depends('mode', 'tun');
 		o.rmempty = false;
-		o.description = _('Only this device uses the resolver inside the tunnel, for IPv4 and IPv6 queries alike.');
+		o.description = _('Intercepts every port-53 query (UDP and TCP, IPv4 and IPv6, any destination, e.g. 8.8.8.8 or the DNS from router advertisements) from this LAN device and resolves it through the tunnel resolver instead. Works on its own, without taking over LAN traffic.');
 
 		o = s.taboption('tun', form.ListValue, 'lan_dns_enc', _('LAN DNS encryption'));
 		o.value('off', _('Off · plain DNS through the tunnel'));
 		o.value('doh', _('DoH · DNS over HTTPS'));
 		o.default = 'off';
 		o.rmempty = false;
-		o.depends({ mode: 'tun', route_lan: '1', route_dns: '1' });
-		o.depends({ mode: 'tun', route_lan6: '1', route_dns: '1' });
+		o.depends({ mode: 'tun', route_dns: '1' });
 		o.description = _('For the LAN tunnel resolver, DoH forwards queries to a local DNS-over-HTTPS helper instead of plain DNS inside the tunnel. It requires the https-dns-proxy package; install it from the software page before enabling.');
+
+		o = s.taboption('tun', form.Value, 'lan_dns_plain', _('LAN DNS upstream (plain)'));
+		o.placeholder = '1.1.1.1:53, 8.8.8.8';
+		o.depends({ mode: 'tun', route_dns: '1', lan_dns_enc: 'off' });
+		o.description = _('Plain-text DNS servers the tunnel resolver forwards to, reached through the WARP tunnel. IPv4 addresses, optionally with :port or #port. Leave empty for Cloudflare 1.1.1.1 / 1.0.0.1.');
+		o.validate = function (section, value) {
+			if (!value) return true;
+			var items = value.split(/[\s,]+/).filter(function (item) {
+				return item.length > 0;
+			});
+			for (var i = 0; i < items.length; i++) {
+				var match = /^(\d{1,3}(?:\.\d{1,3}){3})(?:[:#](\d{1,5}))?$/.exec(items[i]);
+				if (!match) return _('Enter valid IPv4 DNS servers, optionally with :port.');
+				var parts = match[1].split('.');
+				for (var j = 0; j < parts.length; j++)
+					if (+parts[j] > 255) return _('Enter valid IPv4 DNS servers, optionally with :port.');
+				if (match[2] !== undefined && (+match[2] < 1 || +match[2] > 65535))
+					return _('Enter valid IPv4 DNS servers, optionally with :port.');
+			}
+			return true;
+		};
 
 		o = s.taboption('tun', form.Value, 'lan_dns_doh_url', _('DoH server URL'));
 		o.placeholder = 'https://1.1.1.1/dns-query';
-		o.depends({ mode: 'tun', route_lan: '1', route_dns: '1', lan_dns_enc: 'doh' });
-		o.depends({ mode: 'tun', route_lan6: '1', route_dns: '1', lan_dns_enc: 'doh' });
+		o.depends({ mode: 'tun', route_dns: '1', lan_dns_enc: 'doh' });
 		o.description = _('HTTPS URL of the DoH server, for example https://1.1.1.1/dns-query or https://cloudflare-dns.com/dns-query.');
 		o.validate = function (section, value) {
 			if (!value) return true;

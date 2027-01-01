@@ -10,9 +10,22 @@ USE_PROCD=1
 is_enabled() { [ "$(uci -q get usque.main.enabled)" = 1 ]; }
 
 # 安装时默认会建自启链接，开机是否启动以设置里的开关为准
+# 开机时网络与防火墙子系统可能还没就绪，直接启动会报防火墙错误：
+# 等默认路由和 fw4 出现（最多约 2 分钟）再拉起，等不到就试一次照样启动
 boot() {
 	is_enabled || return 0
-	start "$@"
+	(
+		i=0
+		while [ "$i" -lt 60 ]; do
+			if nft list tables 2> /dev/null | grep -qw fw4 &&
+				{ ip -4 route show default 2> /dev/null | grep -q . || ip -6 route show default 2> /dev/null | grep -q .; }; then
+				break
+			fi
+			sleep 2
+			i=$((i + 1))
+		done
+		start
+	) &
 }
 
 # 包管理器装完包会自动 start，不能把没启用或手动停掉的服务拉起来
@@ -281,7 +294,11 @@ start_service() {
 			fail_start lan_zone_mismatch
 			return 1
 		}; fi
-		[ "$routelans" = 1 ] && [ "$routelan" != 1 ] && [ "$routelan6" != 1 ] && routelans=0
+		# DNS 接管可以独立于流量接管使用，但同样要一个合法的 LAN 设备名
+		if [ "$routelans" = 1 ]; then valid_ifname "$lan" || {
+			fail_start invalid_interface
+			return 1
+		}; fi
 		new_instance || {
 			fail_start route_failed
 			return 1
@@ -407,17 +424,24 @@ apply_tcp_congestion() {
 	printf '%s\n' "$wanted" > /proc/sys/net/ipv4/tcp_congestion_control 2> /dev/null
 }
 
+# 停止是尽力而为：任何一步清理失败都重试一次并记日志，但绝不把停止流程
+# 变成失败——否则用户反复按停止都显示错误，服务状态永远清不干净。
+# 残留的路由/防火墙规则在下次 start 的预清理里会被清扫。
 stop_service() {
-	local cleanup_error
-	cleanup_error=
 	/usr/share/usque/vpngate.sh stop || true
 	/usr/share/usque/region.sh off || true
-	/usr/share/usque/down.sh || cleanup_error=route_failed
-	/usr/share/usque/fw.sh off || cleanup_error=firewall_failed
-	[ -z "$cleanup_error" ] || {
-		fail_start "$cleanup_error"
-		return 1
+	/usr/share/usque/down.sh || {
+		logger -t usque "route cleanup failed during stop; retrying once"
+		sleep 2
+		/usr/share/usque/down.sh || logger -t usque "route cleanup still failed; leftovers are swept on next start"
 	}
+	/usr/share/usque/fw.sh off || {
+		logger -t usque "firewall cleanup failed during stop; retrying once"
+		sleep 2
+		/usr/share/usque/fw.sh off || logger -t usque "firewall cleanup still failed; leftovers are swept on next start"
+	}
+	rm -f /var/run/usque/error
+	return 0
 }
 
 # 只有正在运行时才随配置变更重启；否则改配置会把没启用的服务拉起来
