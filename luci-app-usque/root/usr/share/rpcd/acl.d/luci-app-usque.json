@@ -34,6 +34,12 @@
 				"/usr/share/usque/subscription.sh": [
 					"exec"
 				],
+				"/usr/share/usque/vpngate.sh list": [
+					"exec"
+				],
+				"/usr/share/usque/vpngate.sh refresh": [
+					"exec"
+				],
 				"/etc/init.d/usque": [
 					"exec"
 				],

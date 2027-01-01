@@ -26,7 +26,7 @@ No provider, no subscription, no Cloudflare account, and no hand-written configu
 
 | It can | It cannot |
 | --- | --- |
-| Change your egress IP; ordinary web browsing goes over the Cloudflare line | No country or egress-region selection (Cloudflare picks the nearest egress; the UI only shows the actual one) |
+| Change your egress IP, with optional egress region (experimental): the connection is set up through a helper and then migrates back to the direct path | Region selection depends on an available helper (your own interface or a VPN Gate public node); the UI only shows the actual exit |
 | Encrypt this leg of the connection, with a choice of HTTP/3 or HTTP/2 (HTTP/3 only when UDP forwarding is off) | No domain-based split routing; it cannot decide per-site whether to proxy or go direct. TUN only supports IPv4 CIDR bypass |
 | Local SOCKS5 proxy (with optional username and password, IPv6 listen support, switchable UDP forwarding), or route a chosen LAN device's IPv4/IPv6 through the tunnel | No geo-unblocking; streaming services still detect your region; IPv6 takeover is NAT66 masquerade, so privacy-extension addresses do not survive the tunnel |
 | Endpoint subscription list, mandatory post-quantum key exchange, DoH for LAN DNS, TCP congestion control, custom endpoint/port/SNI, WARP+ license binding and Zero Trust team-token registration | Not a full-device, full-protocol VPN: ordinary local requests are not captured automatically; no HTTP proxy mode. HTTP/3 QUIC congestion control is fixed to Reno upstream and cannot be switched |
@@ -102,7 +102,7 @@ Set an HTTPS plain-text list URL under **Endpoint subscription URL** on the **Tr
 - **Require post-quantum key exchange**: adds `--require-pq` to the core, allowing only the hybrid X25519MLKEM768 key exchange and aborting otherwise; endpoint signatures stay classical.
 - **UDP forwarding (SOCKS5)**: turning it off switches the proxy to the TCP-only L4 engine (`l4-socks`): one direct HTTP/3 CONNECT stream per TCP connection, less CPU, HTTP/3 only, and **Tunnel MTU** / **TLS server name (SNI)** are ignored (the core uses its own fixed SNI). Listen address, port, authentication, endpoint/port, the post-quantum switch and proxy DNS settings still apply; there is no `--always-reconnect`.
 - **TCP congestion control**: choose `Do not change`, `BBR`, `CUBIC` or `Reno`; the option only appears when the transport is HTTP/2 (hidden for HTTP/3, which keeps the kernel default). On start it checks the algorithms available in the kernel; an unsupported choice logs a warning and keeps the default (install `kmod-tcp-bbr` for BBR), and only an invalid name fails with `invalid_congestion`. HTTP/3 runs over QUIC inside the upstream core, which only implements Reno and cannot be changed here.
-- **Egress region**: the upstream Go core has no API to choose a WARP egress region and no per-country node switching. The usque-app approach relies on a temporary cloud helper node to connect first and then migrate, which cannot be done on the router. This plugin only shows the actual egress IP, region and Cloudflare colo from a check; it does not select a region.
+- **Egress region (experimental)**: the same mechanism as the usque app — the WARP connection is first established through a helper so Cloudflare assigns an exit in the target region, then the same QUIC connection migrates back to the direct path and no longer touches the helper. Helpers can be one of your own interfaces (WireGuard / second WAN) or a VPN Gate public node (refresh the list with the **Public helpers** button on the overview; requires `openvpn-openssl`; the plugin generates the config from an allowlist, and public helpers only see encrypted QUIC packets towards Cloudflare — they cannot read the tunnel payload). Set the two-letter country code and save & apply; on failure the default region is kept, and Test connection plus the system log show the actual exit.
 
 ## Local proxy and authentication
 
@@ -168,6 +168,7 @@ Alternatively, add this repository as a feed in the OpenWrt SDK and build `usque
 | `coreutils-timeout` | Registration timeout control |
 | `luci-base` | LuCI runtime dependency (`luci-app-usque`) |
 | `https-dns-proxy` | Optional: required for DoH under TUN LAN DNS; startup fails with `dns_helper_missing` when missing |
+| `openvpn-openssl` | Optional: required when the egress region uses a VPN Gate public node |
 
 See `usque/Makefile` and `luci-app-usque/Makefile` for the complete dependencies.
 

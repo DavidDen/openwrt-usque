@@ -68,6 +68,7 @@ start_service() {
 	local ep_v4_field ep_v6_field ep_v4_default
 	local require_pq dns_mode dns_servers dns_list dns
 	local tcp_congestion lan_dns_enc lan_dns_doh_url proxy_udp
+	local exit_region exit_helper_iface exit_country exit_helper_source region helper_iface
 	pkg_start_blocked && return 0
 	config_load usque
 	config_get mode main mode socks
@@ -209,6 +210,41 @@ start_service() {
 		[ -n "$endpoint" ] || endpoint=$ep_v4_default
 	fi
 
+	# 指定出口地区（实验性）：先经辅助出口建连再迁回直连，失败不拦启动
+	exit_country=
+	helper_iface=
+	region=0
+	config_get_bool exit_region main exit_region 0
+	if [ "$exit_region" = 1 ]; then
+		config_get exit_helper_iface main exit_helper_iface ''
+		config_get exit_country main exit_country ''
+		config_get exit_helper_source main exit_helper_source self
+		if [ "$exit_helper_source" = vpngate ]; then
+			case "$exit_country" in ??)
+				if /usr/share/usque/vpngate.sh start "$exit_country"; then
+					helper_iface=$USQUE_VPN_DEV
+				else
+					logger -t usque "public helper startup failed; continuing with the default region"
+				fi
+				;;
+			*)
+				logger -t usque "public helper source needs a two-letter exit country; continuing with the default region"
+				;;
+			esac
+		else
+			helper_iface=$exit_helper_iface
+		fi
+		if [ -n "$endpoint" ] && valid_ifname "$helper_iface" && [ -d "/sys/class/net/$helper_iface" ]; then
+			if /usr/share/usque/region.sh on "$helper_iface" "$endpoint" "$connect_port"; then
+				region=1
+			else
+				logger -t usque "helper exit region setup failed; continuing with the default region"
+			fi
+		elif [ "$region" = 0 ]; then
+			logger -t usque "helper exit region enabled but the helper interface is missing; continuing with the default region"
+		fi
+	fi
+
 	if [ "$mode" = tun ]; then
 		config_get ifname main ifname usque
 		config_get lan main lan_device br-lan
@@ -259,6 +295,7 @@ start_service() {
 			[ -n "$prepare_out" ] && printf '%s\n' "$prepare_out" >&2
 			[ "$(cat "$USQUE_INSTANCE" 2> /dev/null || true)" = "$instance" ] && rm -f "$USQUE_INSTANCE"
 			/usr/share/usque/route.sh stop "$instance" "$ifname" "$lan" "$routelan" "$endpoint" "$routelans" || true
+			[ "$region" = 1 ] && /usr/share/usque/region.sh off || true
 			case "$prepare_out" in
 				*dns_helper_missing*) fail_start dns_helper_missing ;;
 				*dns_*) fail_start dns_failed ;;
@@ -288,6 +325,12 @@ start_service() {
 		procd_set_param respawn
 		procd_set_param command /usr/share/usque/route.sh run "$instance" "$ifname" "$lan" "$routelan" "$endpoint" "$routelans" "$routelan6"
 		procd_close_instance
+		if [ "$region" = 1 ]; then
+			procd_open_instance region
+			procd_set_param stderr 1
+			procd_set_param command /usr/share/usque/region.sh wait "$instance" "$USQUE_REGION_WAIT" "$exit_country"
+			procd_close_instance
+		fi
 		return 0
 	fi
 
@@ -343,6 +386,12 @@ start_service() {
 	procd_set_param pidfile /var/run/usque.pid
 	procd_set_param command /usr/bin/usque "$@"
 	procd_close_instance
+	if [ "$region" = 1 ]; then
+		procd_open_instance region
+		procd_set_param stderr 1
+		procd_set_param command /usr/share/usque/region.sh wait "$instance" "$USQUE_REGION_WAIT" "$exit_country"
+		procd_close_instance
+	fi
 }
 
 # 仅调整路由器内核 TCP 拥塞控制（影响 HTTP/2 与路由器 TCP）；HTTP/3 的 QUIC
@@ -361,6 +410,8 @@ apply_tcp_congestion() {
 stop_service() {
 	local cleanup_error
 	cleanup_error=
+	/usr/share/usque/vpngate.sh stop || true
+	/usr/share/usque/region.sh off || true
 	/usr/share/usque/down.sh || cleanup_error=route_failed
 	/usr/share/usque/fw.sh off || cleanup_error=firewall_failed
 	[ -z "$cleanup_error" ] || {

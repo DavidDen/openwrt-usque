@@ -26,7 +26,7 @@
 
 | 能做 | 不能做 |
 | --- | --- |
-| 换出口 IP，普通网页访问走 Cloudflare 线路 | 不能选择国家或出口地区（出口由 Cloudflare 就近分配，页面只显示实际出口） |
+| 换出口 IP，可选出口地区（实验性）：经辅助出口建立连接后迁回直连 | 出口地区依赖可用辅助（自备接口或 VPN Gate 公共节点）；页面只显示实际出口 |
 | 给这一段链路加密，可在 HTTP/3 与 HTTP/2 之间切换（关闭 UDP 转发时仅 HTTP/3） | 不做域名分流，不能按网站决定走或直连；TUN 只支持按 IPv4 网段直连 |
 | 本机 SOCKS5 代理（可加用户名密码、可监听 IPv6，UDP 转发可开关），或让指定 LAN 设备的 IPv4/IPv6 走隧道 | 不解锁地区内容，流媒体照样识别；IPv6 接管为 NAT66 伪装，隐私扩展地址在隧道内不生效 |
 | 支持端点订阅列表、强制后量子密钥交换、局域网 DNS 的 DoH、TCP 拥塞控制、自定义端点/端口/SNI，可绑定 WARP+ 许可、用 Zero Trust 团队令牌注册 | 不是全设备、全协议 VPN：本机普通请求不自动接管；不提供 HTTP 代理模式。HTTP/3 的 QUIC 拥塞控制由上游固定为 Reno，无法切换 |
@@ -102,7 +102,7 @@
 - **强制后量子密钥交换**：勾选后给核心加 `--require-pq`，只允许混合密钥交换 X25519MLKEM768，协商不到就中止并报错；端点签名仍是传统算法。
 - **UDP 转发（SOCKS5）**：关闭后代理切换为仅 TCP 的 L4 引擎（`l4-socks`）：每个 TCP 连接直接打开一条 HTTP/3 CONNECT 流、CPU 占用更低、仅支持 HTTP/3，并忽略 **隧道 MTU** 与 **TLS 服务器名（SNI）**（核心使用固定 SNI）。监听地址、端口、认证、接入点/端口、后量子开关与代理 DNS 设置照常生效，没有 `--always-reconnect`。
 - **TCP 拥塞控制**：可选 `不修改`、`BBR`、`CUBIC`、`Reno`，只在传输选 HTTP/2 时出现（HTTP/3 下隐藏并沿用内核默认）。启动时检查内核可用算法，不支持就记录一条警告并保持默认（BBR 需先安装 `kmod-tcp-bbr`），只有非法名称才报 `invalid_congestion`。HTTP/3 的 QUIC 拥塞控制由上游核心固定为 Reno，无法在此选择。
-- **出口地区**：上游 go 版核心没有选择 WARP 出口地区的接口，也不提供按国家切换节点；usque-app 的做法需要借助云端临时辅助节点先建立连接再迁移，路由器上无法实现。本插件只显示检测得到的实际出口 IP、地区与 Cloudflare 机房代码，不做地区选择。
+- **出口地区（实验性）**：与 usque app 相同的机制——先经辅助出口建立 WARP 连接，让 Cloudflare 按入口位置在目标地区分配出口，再把同一条 QUIC 连接迁回本网直连，之后不再经过辅助。辅助可选自备接口（WireGuard/第二 WAN）或 VPN Gate 公共节点（概览页“公共节点”按钮刷新列表；需安装 `openvpn-openssl`，配置由插件白名单生成，公共节点只见加密 QUIC 外层包，读取不了隧道载荷）。填好两位国家代码并保存应用即可；建立失败时保持默认地区，检测连接与系统日志会给出实际出口。
 
 ## 本地代理与认证
 
@@ -168,6 +168,7 @@ sha256sum -c SHA256SUMS-25.12  # OpenWrt 25.12
 | `coreutils-timeout` | 注册超时控制 |
 | `luci-base` | LuCI 运行依赖（`luci-app-usque`） |
 | `https-dns-proxy` | 可选：TUN 局域网 DNS 启用 DoH 时需要，未安装时启动报 `dns_helper_missing` |
+| `openvpn-openssl` | 可选：出口地区选择使用 VPN Gate 公共节点时需要 |
 
 完整依赖见 `usque/Makefile` 与 `luci-app-usque/Makefile`。
 

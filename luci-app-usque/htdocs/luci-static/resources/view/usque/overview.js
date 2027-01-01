@@ -190,6 +190,7 @@ return view.extend({
 		this.enrollButton.disabled = this.busy || st.unavailable || !st.registered;
 		this.licenseButton.disabled = this.busy || st.unavailable || !st.registered;
 		this.subscriptionButton.disabled = this.busy || st.unavailable;
+		this.helperButton.disabled = this.busy || st.unavailable;
 	},
 
 	runAction: function (button, action) {
@@ -521,6 +522,98 @@ return view.extend({
 		});
 	},
 
+	publicHelpers: function () {
+		var self = this;
+		var listNode = E('div', { class: 'usque-endpoint-list' }, [
+			E('p', { class: 'usque-hint' }, _('Loading helper list…'))
+		]);
+		var refreshButton = E('button', { class: 'usque-button' }, _('Refresh list'));
+
+		function renderList(data) {
+			listNode.textContent = '';
+			var entries = data.entries || [];
+			if (!entries.length) {
+				listNode.appendChild(
+					E(
+						'p',
+						{ class: 'usque-hint' },
+						_('No cached public helpers. Press “Refresh list” to download.')
+					)
+				);
+				return;
+			}
+			entries.forEach(function (ep) {
+				listNode.appendChild(
+					E('div', { class: 'usque-endpoint-row' }, [
+						E('div', { class: 'usque-endpoint-info' }, [
+							E('span', { class: 'usque-endpoint-addr' }, ep.cc + ' · ' + ep.ip + ':' + ep.port),
+							E('span', { class: 'usque-endpoint-note' }, _('Ping') + ' ' + ep.ping + ' ms')
+						])
+					])
+				);
+			});
+		}
+
+		function load() {
+			return fs
+				.exec('/usr/share/usque/vpngate.sh', ['list'])
+				.then(shared.readJSON)
+				.then(renderList)
+				.catch(function () {
+					listNode.textContent = '';
+					listNode.appendChild(E('p', { class: 'usque-hint' }, _('Could not read the helper list.')));
+				});
+		}
+
+		refreshButton.addEventListener('click', function (ev) {
+			ev.preventDefault();
+			if (refreshButton.disabled) return;
+			refreshButton.disabled = true;
+			listNode.textContent = '';
+			listNode.appendChild(E('p', { class: 'usque-hint' }, _('Refreshing the public helper list…')));
+			return fs
+				.exec('/usr/share/usque/vpngate.sh', ['refresh'])
+				.then(function (result) {
+					var out = result && result.stdout ? result.stdout.trim() : '';
+					if (!result || result.code !== 0 || out !== 'ok') {
+						shared.notify(
+							out === 'empty'
+								? _('No usable public helpers in the list; try another country code.')
+								: _('Refreshing the public helper list failed.'),
+							true
+						);
+					} else {
+						shared.notify(_('Public helper list updated.'));
+					}
+				})
+				.catch(function () {
+					shared.notify(_('Refreshing the public helper list failed.'), true);
+				})
+				.finally(function () {
+					refreshButton.disabled = false;
+					return load();
+				});
+		});
+
+		ui.showModal(_('Public helpers'), [
+			E('div', { class: 'usque-app usque-modal', 'data-theme': shared.hostTheme() }, [
+				E(
+					'p',
+					{},
+					_(
+						'Set the target country on the settings page (helper exit region) and restart the service to use the fastest cached node for it. This list is only for refreshing and checking.'
+					)
+				),
+				listNode,
+				E('div', { class: 'usque-modal-actions' }, [
+					refreshButton,
+					E('button', { class: 'usque-button', click: ui.hideModal }, _('Close'))
+				])
+			])
+		]);
+		return load();
+	},
+
 	render: function (state) {
 		var self = this;
 		self.state = state;
@@ -565,6 +658,16 @@ return view.extend({
 				}
 			},
 			_('Endpoint subscription')
+		);
+		self.helperButton = E(
+			'button',
+			{
+				class: 'usque-button usque-button-link',
+				click: function () {
+					self.publicHelpers();
+				}
+			},
+			_('Public helpers')
 		);
 		self.restartButton = E(
 			'button',
@@ -683,7 +786,8 @@ return view.extend({
 				self.registerButton,
 				self.enrollButton,
 				self.licenseButton,
-				self.subscriptionButton
+				self.subscriptionButton,
+				self.helperButton
 			])
 		]);
 

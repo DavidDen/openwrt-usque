@@ -5,6 +5,13 @@ USQUE_MARK=0x7573
 USQUE_TABLE=257
 USQUE_PRIO=25700
 USQUE_PRIO_OIF=25701
+# 指定出口地区（实验性）：辅助路由专用，与 LAN 接管的资源互相独立
+USQUE_REGION_MARK=0x7574
+USQUE_REGION_TABLE=258
+USQUE_REGION_PRIO=25710
+USQUE_REGION_WAIT=45
+USQUE_VPN_DEV=usque-vpn
+USQUE_VPN_PID=/var/run/usque/vpn.pid
 USQUE_CONF=/etc/usque/config.json
 USQUE_RUNTIME_CONF=/var/run/usque/config.json
 USQUE_LOCK=/var/lock/usque.lock

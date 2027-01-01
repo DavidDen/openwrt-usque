@@ -341,6 +341,34 @@ return view.extend({
 			return isValidHttpsUrl(value, 2048) ? true : _('Enter a valid https:// URL without spaces.');
 		};
 
+		o = s.taboption('advanced', form.Flag, 'exit_region', _('Use a helper exit region (experimental)'));
+		o.default = '0';
+		o.rmempty = false;
+		o.description = _('First connects the WARP tunnel through a helper so Cloudflare assigns an exit in the target region, then moves the same connection back to the direct path — the same mechanism as the usque app. The helper is only used during setup; if no helper works, the service keeps the default region.');
+
+		o = s.taboption('advanced', form.ListValue, 'exit_helper_source', _('Helper source'));
+		o.value('self', _('Own interface'));
+		o.value('vpngate', _('Public list · VPN Gate'));
+		o.default = 'self';
+		o.rmempty = false;
+		o.depends('exit_region', '1');
+		o.description = _('Use one of your own interfaces, or a public VPN Gate server picked from the refreshed list. Public helpers only relay the encrypted QUIC packets towards Cloudflare during setup — they cannot read the tunnel payload — and the connection migrates back to the direct path afterwards.');
+
+		o = s.taboption('advanced', form.Value, 'exit_helper_iface', _('Helper interface'));
+		o.placeholder = 'wg0';
+		o.depends({ exit_region: '1', exit_helper_source: 'self' });
+		o.validate = self.validateInterface;
+		o.description = _('An interface on this router whose egress sits in the target country, such as your own WireGuard client or a second WAN.');
+
+		o = s.taboption('advanced', form.Value, 'exit_country', _('Exit country code'));
+		o.placeholder = 'JP';
+		o.depends('exit_region', '1');
+		o.description = _('Two-letter country code of the target region. For a public helper this is required (refresh the list on the overview page first); for your own interface it is optional and only used to verify the result in the system log. The overview shows the actual exit after Test connection.');
+		o.validate = function (section, value) {
+			if (!value) return true;
+			return /^[A-Za-z]{2}$/.test(value) ? true : _('Use a two-letter country code, for example JP.');
+		};
+
 		/* ---------- 账号 ---------- */
 		o = s.taboption('account', form.Value, 'device_name', _('Registration device name'));
 		o.rmempty = false;
