@@ -57,14 +57,17 @@ return view.extend({
 		if (self.probeRows) {
 			Object.keys(self.probeRows).forEach(function (key) {
 				var row = self.probeRows[key],
-					bars = row.querySelector('.usque-bars');
+					bars = row.querySelector('.usque-bars'),
+					ms = row.querySelector('.usque-probe-ms');
 				row.dataset.state = 'idle';
 				row.dataset.level = '0';
 				row.title = '';
 				bars.title = '';
 				bars.setAttribute('aria-label', '');
+				if (ms) ms.textContent = '—';
 			});
 		}
+		if (self.statusNode) shared.setText(self.statusNode.querySelector('[data-status="exit"]'), '-');
 		if (self.probeNote) self.probeNote.textContent = note || '';
 	},
 
@@ -77,18 +80,31 @@ return view.extend({
 			if (!row) return;
 			var ok = !!target.ok,
 				bars = row.querySelector('.usque-bars'),
+				msNode = row.querySelector('.usque-probe-ms'),
+				text = target.ms ? target.ms + ' ms' : ok ? _('OK') : _('Failed'),
 				hint = ok ? (target.ms ? target.ms + ' ms' : _('OK')) : _('Failed');
 			row.dataset.state = ok ? 'pass' : 'fail';
 			row.dataset.level = String(self.probeLevel(ok, target.ms));
 			row.title = hint;
 			bars.title = hint;
 			bars.setAttribute('aria-label', hint);
+			if (msNode) msNode.textContent = text;
 		});
+		var exitParts = [];
+		if (result.ip) exitParts.push(result.ip);
+		if (result.loc) exitParts.push(result.loc);
+		if (result.colo) exitParts.push(result.colo);
+		shared.setText(
+			self.statusNode.querySelector('[data-status="exit"]'),
+			exitParts.length ? exitParts.join(' · ') : '-'
+		);
 		var passed = result.warp === 'on' || result.warp === 'plus';
 		var note = result.error
 			? shared.message(result.error)
 			: passed
-				? _('WARP access verified by this test.')
+				? result.plus
+					? _('WARP+ access verified by this test.')
+					: _('WARP access verified by this test.')
 				: _('This test did not go through WARP.');
 		self.probeNote.textContent = note.replace(/[。.]+$/, '') + ' · ' + time;
 	},
@@ -146,8 +162,15 @@ return view.extend({
 								: _('LAN IPv4 protected')
 							: _('Waiting for TUN')
 						: _('Manual TUN access')
-					: _('Local SOCKS5')
+					: st.mode === 'l4-socks'
+						? _('Local SOCKS5 (L4)')
+						: _('Local SOCKS5')
 		);
+		shared.setText(
+			this.statusNode.querySelector('[data-status="transport"]'),
+			st.transport === 'h2' ? 'HTTP/2 · TCP' : 'HTTP/3 · QUIC'
+		);
+		shared.setText(this.statusNode.querySelector('[data-status="endpoint"]'), st.endpoint || '-');
 		shared.setText(this.statusNode.querySelector('[data-status="version"]'), st.version || '-');
 		this.restartButton.disabled = this.busy || !st.running;
 		// 手动启停只影响本次运行，和开机自启无关，所以不看 enabled
@@ -156,6 +179,9 @@ return view.extend({
 		this.testButton.disabled = this.busy || !st.running;
 		this.registerButton.disabled = this.busy || st.unavailable;
 		this.registerButton.textContent = st.registered ? _('Replace account') : _('Register account');
+		this.enrollButton.disabled = this.busy || st.unavailable || !st.registered;
+		this.licenseButton.disabled = this.busy || st.unavailable || !st.registered;
+		this.subscriptionButton.disabled = this.busy || st.unavailable;
 	},
 
 	runAction: function (button, action) {
@@ -254,6 +280,239 @@ return view.extend({
 		]);
 	},
 
+	// 账号维护脚本（account.sh）统一返回单个单词：ok / busy / missing / invalid / failed
+	runAccount: function (button, args, failText, doneText) {
+		var self = this;
+		return self.runAction(button, function () {
+			return fs.exec('/usr/share/usque/account.sh', args).then(function (result) {
+				var out = result && result.stdout ? result.stdout.trim() : '';
+				if (!result || result.code !== 0 || out !== 'ok') {
+					shared.notify(out === 'busy' ? shared.message('register_busy') : failText, true);
+					return;
+				}
+				self.invalidateProbe();
+				shared.notify(doneText);
+				if (self.state.running)
+					return shared.init('restart').then(function () {
+						return shared.waitForService(true);
+					});
+			});
+		});
+	},
+
+	enroll: function () {
+		var self = this;
+		return self.runAccount(
+			self.enrollButton,
+			['enroll'],
+			_('Refreshing the account failed. The saved account has been kept.'),
+			_('Account details refreshed.')
+		);
+	},
+
+	license: function () {
+		var self = this;
+		var input = E('input', {
+			type: 'text',
+			id: 'usque-license',
+			placeholder: 'xxxxxxxx-xxxxxxxx-xxxxxxxx',
+			autocomplete: 'off',
+			spellcheck: 'false'
+		});
+		var bindButton = E('button', { class: 'usque-button usque-button-primary', disabled: true }, _('Bind license'));
+		function validKey() {
+			return /^[A-Za-z0-9]{6,16}-[A-Za-z0-9]{6,16}-[A-Za-z0-9]{6,16}$/.test(input.value.trim());
+		}
+		input.addEventListener('input', function () {
+			bindButton.disabled = !validKey();
+		});
+		input.addEventListener('keydown', function (ev) {
+			if (ev.key === 'Enter' && validKey()) {
+				ev.preventDefault();
+				bindButton.click();
+			}
+		});
+		var resetButton = E('button', { class: 'usque-button usque-button-link' }, _('Remove license'));
+		bindButton.addEventListener('click', function (ev) {
+			ev.preventDefault();
+			var key = input.value.trim();
+			if (!validKey()) return;
+			ui.hideModal();
+			return self.runAccount(
+				self.licenseButton,
+				['license-set', key],
+				_('The license key could not be bound. Check the key and try again.'),
+				_('WARP+ license bound. Test the connection again to confirm WARP+.')
+			);
+		});
+		resetButton.addEventListener('click', function (ev) {
+			ev.preventDefault();
+			ui.hideModal();
+			return self.runAccount(
+				self.licenseButton,
+				['license-reset'],
+				_('The license key could not be removed. Try again shortly.'),
+				_('WARP+ license removed.')
+			);
+		});
+		ui.showModal(_('WARP+ license'), [
+			E('div', { class: 'usque-app usque-modal', 'data-theme': shared.hostTheme() }, [
+				E(
+					'p',
+					{},
+					_(
+						'Bind this device to a WARP+ license key. The key is sent to Cloudflare only and is not written to the router configuration.'
+					)
+				),
+				E('label', { class: 'usque-field', for: 'usque-license' }, [
+					E('span', {}, _('License key')),
+					input
+				]),
+				E('div', { class: 'usque-modal-actions' }, [
+					resetButton,
+					E('button', { class: 'usque-button', click: ui.hideModal }, _('Cancel')),
+					bindButton
+				])
+			])
+		]);
+	},
+
+	subscription: function () {
+		var self = this;
+		var listNode = E('div', { class: 'usque-endpoint-list' }, [
+			E('p', { class: 'usque-hint' }, _('Loading endpoint list…'))
+		]);
+		var refreshButton = E('button', { class: 'usque-button' }, _('Refresh list'));
+
+		function renderList(data) {
+			listNode.textContent = '';
+			if (!data.configured) {
+				listNode.appendChild(
+					E('p', { class: 'usque-hint' }, _('Set an endpoint subscription URL on the Settings page first.'))
+				);
+				return;
+			}
+			var endpoints = data.endpoints || [];
+			if (!endpoints.length) {
+				listNode.appendChild(
+					E(
+						'p',
+						{ class: 'usque-hint' },
+						_('No cached endpoints yet. Refresh the list to download the subscription.')
+					)
+				);
+				return;
+			}
+			endpoints.forEach(function (ep, index) {
+				var label = (ep.addr.indexOf(':') >= 0 ? '[' + ep.addr + ']' : ep.addr) + ':' + ep.port;
+				listNode.appendChild(
+					E('div', { class: 'usque-endpoint-row' }, [
+						E('div', { class: 'usque-endpoint-info' }, [
+							E('span', { class: 'usque-endpoint-addr' }, label),
+							ep.note ? E('span', { class: 'usque-endpoint-note' }, ep.note) : ''
+						]),
+						E(
+							'button',
+							{
+								class: 'usque-button usque-button-link',
+								click: function () {
+									return self.useEndpoint(index + 1);
+								}
+							},
+							_('Use')
+						)
+					])
+				);
+			});
+		}
+
+		function load() {
+			return fs
+				.exec('/usr/share/usque/subscription.sh', ['list'])
+				.then(shared.readJSON)
+				.then(renderList)
+				.catch(function () {
+					listNode.textContent = '';
+					listNode.appendChild(E('p', { class: 'usque-hint' }, _('Could not read the endpoint list.')));
+				});
+		}
+
+		refreshButton.addEventListener('click', function (ev) {
+			ev.preventDefault();
+			if (refreshButton.disabled) return;
+			refreshButton.disabled = true;
+			listNode.textContent = '';
+			listNode.appendChild(E('p', { class: 'usque-hint' }, _('Downloading the subscription…')));
+			return fs
+				.exec('/usr/share/usque/subscription.sh', ['refresh'])
+				.then(function (result) {
+					var out = result && result.stdout ? result.stdout.trim() : '';
+					if (!result || result.code !== 0 || out !== 'ok') {
+						shared.notify(
+							out === 'invalid_url'
+								? _('Set a valid https:// endpoint subscription URL on the Settings page first.')
+								: out === 'empty'
+									? _('The subscription list contains no usable public endpoints.')
+									: _('Downloading the endpoint subscription failed.'),
+							true
+						);
+					} else {
+						shared.notify(_('Endpoint list updated.'));
+					}
+				})
+				.catch(function () {
+					shared.notify(_('Downloading the endpoint subscription failed.'), true);
+				})
+				.finally(function () {
+					refreshButton.disabled = false;
+					return load();
+				});
+		});
+
+		ui.showModal(_('Endpoint subscription'), [
+			E('div', { class: 'usque-app usque-modal', 'data-theme': shared.hostTheme() }, [
+				E(
+					'p',
+					{},
+					_(
+						'Pick an endpoint from the subscription list. The selected address and port replace the manual endpoint settings and restart the service if it is running.'
+					)
+				),
+				listNode,
+				E('div', { class: 'usque-modal-actions' }, [
+					refreshButton,
+					E('button', { class: 'usque-button', click: ui.hideModal }, _('Close'))
+				])
+			])
+		]);
+		return load();
+	},
+
+	useEndpoint: function (index) {
+		var self = this;
+		return fs.exec('/usr/share/usque/subscription.sh', ['use', String(index)]).then(function (result) {
+			var out = result && result.stdout ? result.stdout.trim() : '';
+			if (!result || result.code !== 0 || out !== 'ok') {
+				shared.notify(
+					out === 'missing'
+						? _('Refresh the endpoint list first.')
+						: _('The endpoint could not be applied.'),
+					true
+				);
+				return;
+			}
+			ui.hideModal();
+			return self.runAction(self.subscriptionButton, function () {
+				self.invalidateProbe();
+				shared.notify(_('Endpoint saved.'));
+				if (self.state.running)
+					return shared.init('restart').then(function () {
+						return shared.waitForService(true);
+					});
+			});
+		});
+	},
+
 	render: function (state) {
 		var self = this;
 		self.state = state;
@@ -268,6 +527,36 @@ return view.extend({
 				}
 			},
 			_('Register account')
+		);
+		self.enrollButton = E(
+			'button',
+			{
+				class: 'usque-button usque-button-link',
+				click: function () {
+					return self.enroll();
+				}
+			},
+			_('Refresh account')
+		);
+		self.licenseButton = E(
+			'button',
+			{
+				class: 'usque-button usque-button-link',
+				click: function () {
+					self.license();
+				}
+			},
+			_('WARP+ license')
+		);
+		self.subscriptionButton = E(
+			'button',
+			{
+				class: 'usque-button usque-button-link',
+				click: function () {
+					self.subscription();
+				}
+			},
+			_('Endpoint subscription')
 		);
 		self.restartButton = E(
 			'button',
@@ -332,6 +621,7 @@ return view.extend({
 			return E('div', { class: 'usque-probe-row', 'data-id': id, 'data-state': 'idle' }, [
 				E('span', { class: 'usque-probe-icon', 'data-id': id, 'aria-hidden': 'true' }),
 				E('span', { class: 'usque-probe-name' }, label),
+				E('span', { class: 'usque-probe-ms' }, '—'),
 				E('span', { class: 'usque-bars', 'title': '', 'aria-label': '' }, [
 					E('i', {}),
 					E('i', {}),
@@ -374,9 +664,19 @@ return view.extend({
 			E('dl', { class: 'usque-facts' }, [
 				E('div', {}, [E('dt', {}, _('Account')), E('dd', { 'data-status': 'account' })]),
 				E('div', {}, [E('dt', {}, _('Traffic scope')), E('dd', { 'data-status': 'scope' })]),
+				E('div', {}, [E('dt', {}, _('Transport')), E('dd', { 'data-status': 'transport' })]),
+				E('div', {}, [E('dt', {}, _('Endpoint')), E('dd', { 'data-status': 'endpoint' }, '-')]),
+				E('div', {}, [E('dt', {}, _('Exit IP')), E('dd', { 'data-status': 'exit' }, '-')]),
 				E('div', {}, [E('dt', {}, _('Core version')), E('dd', { 'data-status': 'version' })])
 			]),
-			E('div', { class: 'usque-actions' }, [self.powerButton, self.restartButton, self.registerButton])
+			E('div', { class: 'usque-actions' }, [
+				self.powerButton,
+				self.restartButton,
+				self.registerButton,
+				self.enrollButton,
+				self.licenseButton,
+				self.subscriptionButton
+			])
 		]);
 
 		var body = E('div', { class: 'usque-grid' }, [
@@ -392,8 +692,7 @@ return view.extend({
 		shared.poll.add(function () {
 			return self.refresh();
 		}, 5);
-		// 服务在跑但本次打开还没测过，自动验一次，省得用户以为没数据
-		if (self.state && self.state.running && !self.probe) self.runProbe();
+		// 连通性检测只在用户点击“测试连接”按钮时执行，打开或刷新页面不发起测试
 		return root;
 	},
 

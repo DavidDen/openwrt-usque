@@ -28,6 +28,12 @@
 				"/usr/share/usque/register.sh": [
 					"exec"
 				],
+				"/usr/share/usque/account.sh": [
+					"exec"
+				],
+				"/usr/share/usque/subscription.sh": [
+					"exec"
+				],
 				"/etc/init.d/usque": [
 					"exec"
 				],

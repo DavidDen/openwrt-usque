@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=usque
 PKG_VERSION:=5.0.0
-PKG_RELEASE:=4
+PKG_RELEASE:=6
 
 # Select the upstream binary that matches the 32-bit ARM CPU generation.
 ifeq ($(ARCH),x86_64)
@@ -108,6 +108,8 @@ define Package/usque/install
 	$(INSTALL_BIN) $(CURDIR)/files/fw.sh $(1)/usr/share/usque/fw.sh
 	$(INSTALL_BIN) $(CURDIR)/files/dns.sh $(1)/usr/share/usque/dns.sh
 	$(INSTALL_BIN) $(CURDIR)/files/register.sh $(1)/usr/share/usque/register.sh
+	$(INSTALL_BIN) $(CURDIR)/files/account.sh $(1)/usr/share/usque/account.sh
+	$(INSTALL_BIN) $(CURDIR)/files/subscription.sh $(1)/usr/share/usque/subscription.sh
 	$(INSTALL_BIN) $(CURDIR)/files/status.sh $(1)/usr/share/usque/status.sh
 	$(INSTALL_BIN) $(CURDIR)/files/route.sh $(1)/usr/share/usque/route.sh
 	$(INSTALL_BIN) $(CURDIR)/files/diagnostics.sh $(1)/usr/share/usque/diagnostics.sh

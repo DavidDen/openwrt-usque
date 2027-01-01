@@ -26,18 +26,18 @@ No provider, no subscription, no Cloudflare account, and no hand-written configu
 
 | It can | It cannot |
 | --- | --- |
-| Change your egress IP; ordinary web browsing goes over the Cloudflare line | No subscriptions or node lists; you cannot pick a country |
-| Encrypt this leg of the connection | No split routing; it cannot decide per-site whether to proxy or go direct |
-| Local SOCKS5, or route a chosen LAN device's IPv4 through the tunnel | No geo-unblocking; streaming services still detect your region |
-| Work with a few clicks in the UI | Not a full-device, full-protocol VPN: IPv6 is untouched, and ordinary local requests are not captured automatically |
+| Change your egress IP; ordinary web browsing goes over the Cloudflare line | No country or egress-region selection (Cloudflare picks the nearest egress; the UI only shows the actual one) |
+| Encrypt this leg of the connection, with a choice of HTTP/3 or HTTP/2 (L4 mode is HTTP/3 only) | No domain-based split routing; it cannot decide per-site whether to proxy or go direct. TUN only supports IPv4 CIDR bypass |
+| Local SOCKS5 proxy (standard or L4 TCP-only, with optional username and password), or route a chosen LAN device's IPv4 through the tunnel | No geo-unblocking; streaming services still detect your region |
+| Endpoint subscription list, mandatory post-quantum key exchange, DoH for LAN DNS, TCP congestion control, custom endpoint/port/SNI, WARP+ license binding and Zero Trust team-token registration | Not a full-device, full-protocol VPN: IPv6 is untouched and ordinary local requests are not captured automatically; no HTTP proxy mode |
 
-If you need per-site routing, node selection, or provider subscriptions, use something like Clash / mihomo. Usque is just one fixed egress pipe: good enough and hassle-free, but no replacement for a full proxy setup.
+If you need per-site routing, node selection, or provider subscriptions, use something like Clash / mihomo. Usque is just one fixed egress pipe: good enough and hassle-free, but no replacement for a full proxy setup; endpoint subscriptions only switch the entry point from your own HTTPS list, not provider nodes.
 
 ### Three steps to get going
 
 1. In Services → Usque, click **Register account** and accept the terms. Credentials are requested automatically; no Cloudflare sign-up is needed.
-2. Pick a mode: SOCKS5 uses the default `127.0.0.1:1080`; to route a whole device, choose TUN and specify the LAN device (pre-filled by default).
-3. Tick **Enable and autostart** → Save & Apply → click **Check connection**. It is only really up when you see `warp=on`.
+2. Pick a mode: SOCKS5 uses the default `127.0.0.1:1080` (or choose `SOCKS5 · TCP only (L4)`); to route a whole device, choose TUN and specify the LAN device (pre-filled by default).
+3. Tick **Enable and autostart** → Save & Apply → click **Check connection**. It is only really up when you see `warp=on`. The check runs only when you press the button; opening or refreshing the page does not start a test.
 
 <details>
 <summary><b>About registration</b></summary>
@@ -48,24 +48,71 @@ Repeated registrations from the same broadband connection in a short time get ra
 
 </details>
 
+<details>
+<summary><b>Account upkeep: refresh, WARP+ and Zero Trust</b></summary>
+
+- **Refresh account**: the **Refresh account** button on the overview re-enrolls the existing key for the current device, refreshing its IPv4/IPv6 and endpoints (the device ID and access token are kept, the device identity and key type do not change). This helps after a Zero Trust address change or when endpoints stop working. It writes a temporary copy and replaces the account only after validation; a failure keeps the old account, and a running service restarts automatically on success.
+- **WARP+ license**: the **WARP+ license** button on the overview binds a License Key (formatted `xxxxxxxx-xxxxxxxx-xxxxxxxx`, three groups of 6–16 letters or digits) or removes the license from this device. The key is sent only to Cloudflare and is never stored in the local configuration; once removed it can be used on another device. Re-run the connection test after binding — the WARP row notes whether WARP+ is active.
+- **Zero Trust**: enter a team token under the **Account** tab on the settings page, then click **Register account** to register with `--jwt`; for this, set the TLS server name under the **Transport** tab to `zt-masque.cloudflareclient.com`. The team token is used only for the registration request and never appears in status or check output.
+- **Device key type**: new registrations default to P-256 (`secp256r1`), with P-384 (`secp384r1`, understood only by usque) as an option. An existing account keeps its key type regardless of the setting.
+
+</details>
+
 ### Two common pitfalls
 
 - **A passing check only means that one request got through**, not that the line is stable long-term. Speed on this route fluctuates; re-test first when it feels slow instead of changing the configuration right away.
 - **Websites won't open after TUN takes over**: tick `Route LAN DNS into the tunnel` in settings. A common case is traffic entering the tunnel while domain names resolve to a bogus address, leaving pages spinning forever.
 
-## Endpoints
+## Endpoints and transport
 
-By default it uses the Cloudflare WARP entry recorded in the account. When that entry IP is blocked by the line (typically all checks red while other websites work fine), pick another preset entry from the endpoint dropdown on the settings page; the account file is not touched.
+By default it uses the Cloudflare WARP entry recorded in the account over HTTP/3 (QUIC). When that entry IP is blocked by the line (typically all checks red while other websites work fine) or UDP does not get through, adjust the **Transport** tab on the settings page; the account file is not touched:
+
+- **Transport**: `HTTP/3 · QUIC` by default. When UDP 443 is blocked or QUIC is unstable, switch to `HTTP/2 · TCP`. HTTP/2 reads `endpoint_h2_v4` / `endpoint_h2_v6` from the account and falls back to the default entry `162.159.198.2` for older accounts without those fields.
+- **Endpoint address**: pick another preset entry from the dropdown, or choose the IPv6 entry recorded in the account (`-6` is added automatically).
+- **Endpoint port / tunnel MTU / TLS server name (SNI)**: `443`, `1280` and the upstream default respectively. Change them only when the network or the server requires it; for Zero Trust set the SNI to `zt-masque.cloudflareclient.com`.
+- **L4 port and endpoint**: `l4-socks` uses the same endpoint, port and IPv6 choices above, but supports HTTP/3 only and ignores MTU and SNI.
 
 Preset entries: `162.159.198.1`, `162.159.198.2`, `162.159.198.3`, `162.159.192.1`, `162.159.193.1`, `162.159.195.1`, `162.159.204.1`.
 
 Field-tested: when `162.159.198.2` was blocked, `162.159.198.1` built the tunnel fine.
 
+## Endpoint subscription
+
+Set an HTTPS plain-text list URL under **Endpoint subscription URL** on the **Transport** tab (only `https://`, at most 2048 bytes, no spaces). One endpoint per line:
+
+```text
+162.159.198.1:443@main entry
+[2606:4700:103::1]:443@IPv6
+203.0.113.10
+# lines starting with # or // are ignored
+```
+
+- Accepts `IP`, `IP:port` and `[IPv6]:port`, with an optional `@note`; when the port is omitted the current **Endpoint port** (default 443) is used.
+- Public unicast addresses only: private, loopback, CGNAT, link-local, multicast and documentation ranges are dropped; duplicates are removed, at most 512 entries, list body at most 512 KiB.
+- The **Endpoint subscription** button on the overview opens the list. **Refresh list** downloads it again and caches it at `/etc/usque/endpoints.list`; **Use** on an entry writes its address and port to **Endpoint address** / **Endpoint port** and commits them, restarting a running service; then click **Check connection** again to verify.
+- Editing **Endpoint address** by hand does not change the cache; it updates on the next **Use** or **Refresh list**. A subscription only switches the entry point and does not change the WARP egress region.
+
+## Encrypted DNS (DoH)
+
+- **TUN LAN DNS**: in TUN mode with **Route LAN IPv4** and **Route LAN DNS into the tunnel** on, set **LAN DNS encryption** to `DoH · DNS over HTTPS` and fill in the **DoH server URL** (default `https://1.1.1.1/dns-query`). A local `https-dns-proxy` then listens on `127.0.0.1:25754` and the in-tunnel dnsmasq forwards queries to it, with 1.1.1.1 / 1.0.0.1 as bootstrap. Install `https-dns-proxy` from the software page first (optional dependency; startup fails with `dns_helper_missing` when missing); stopping the service shuts the local DoH helper down.
+- **SOCKS5 / L4 proxy DNS**: the upstream core only supports plain DNS (`-d` servers, default Quad9 9.9.9.9 / 149.112.112.112). Under **Proxy DNS resolution** choose `Upstream default`, `Resolve on this router` or `Use the router resolver`, and optionally set **Proxy DNS servers** to IPv4/IPv6 addresses. There is no DoH here; use the TUN DoH option when you need encrypted DNS end to end.
+
+## Post-quantum, L4 and congestion control
+
+- **Require post-quantum key exchange**: adds `--require-pq` to the core, allowing only the hybrid X25519MLKEM768 key exchange and aborting otherwise; endpoint signatures stay classical.
+- **SOCKS5 · TCP only (L4)**: `l4-socks` opens one direct HTTP/3 CONNECT stream per TCP connection, skips UDP and uses less CPU; it supports HTTP/3 only and ignores **Tunnel MTU** and **TLS server name (SNI)** (the core uses its own fixed SNI). Listen address, port, authentication, endpoint/port, the post-quantum switch and proxy DNS settings still apply; there is no `--always-reconnect`.
+- **TCP congestion control**: choose `Do not change`, `BBR`, `CUBIC` or `Reno`. On start it checks `/proc/sys/net/ipv4/tcp_available_congestion_control` and only writes a supported algorithm; an unsupported or invalid choice fails with `invalid_congestion`. It affects router kernel TCP (the HTTP/2 transport and other TCP traffic); HTTP/3 runs over QUIC inside the upstream core, which only implements Reno and cannot be changed here.
+- **Egress region**: the upstream Go core has no API to choose a WARP egress region and no per-country node switching. The usque-app approach relies on a temporary cloud helper node to connect first and then migrate, which cannot be done on the router. This plugin only shows the actual egress IP, region and Cloudflare colo from a check; it does not select a region.
+
+## Local proxy and authentication
+
+SOCKS5 modes (standard `socks` and `l4-socks`) listen only on `127.0.0.1` with a shared default port `1080` (**Listen port** is shared by both SOCKS5 modes), and do not touch routing or DNS; there is no HTTP proxy mode. Changing the listen address exposes the proxy to every reachable client — set **Proxy username** and **Proxy password** first (both are required; setting only one fails at startup). The credentials live in `/etc/config/usque` and are passed only to the local proxy process. For proxy name resolution under SOCKS5 and L4, use **Proxy DNS resolution** and **Proxy DNS servers**.
+
 ## Design points
 
-- **Two ways to use it**: SOCKS5 for apps that use a proxy on purpose, TUN to take over a chosen LAN device's IPv4.
-- **State shown clearly**: account, process and routing are displayed separately; the connection check runs three paths (WARP itself, an overseas site, a domestic site) with latency and signal bars — one success does not mean long-term stability.
-- **Accounts are never deleted before replacement**: registration runs serially; the old file is only replaced after the new account verifies, and a failure keeps the old account.
+- **Two ways to use it**: SOCKS5 proxy (standard or L4 TCP-only) for apps that use a proxy on purpose; TUN to take over a chosen LAN device's IPv4, with selected IPv4 ranges kept on the direct route.
+- **State shown clearly**: account, process and routing are displayed separately; the connection check runs three paths (WARP itself, an overseas site, a domestic site) with latency and signal bars — one success does not mean long-term stability. The check runs only when you click **Check connection**; opening or refreshing the page does not start it, keeping router load low. The overview also shows the current mode, transport, endpoint, and the egress IP, region and Cloudflare colo from the latest check.
+- **Accounts are never deleted before replacement**: registration and account refresh both run serially; the old file is only replaced after the new account verifies, and a failure keeps the old account. WARP+ license binding and removal are serialized as well.
 - **Network resources have owners**: it refuses to occupy another program's policy table, mark or firewall configuration, and cleans up from the startup snapshot when stopped.
 - **Lightweight UI**: native LuCI, no Node frontend runtime dependency, no online fonts, works on phones and with the host theme.
 
@@ -120,6 +167,7 @@ Alternatively, add this repository as a feed in the OpenWrt SDK and build `usque
 | `ubus` | Queries service status and network interfaces |
 | `coreutils-timeout` | Registration timeout control |
 | `luci-base` | LuCI runtime dependency (`luci-app-usque`) |
+| `https-dns-proxy` | Optional: required for DoH under TUN LAN DNS; startup fails with `dns_helper_missing` when missing |
 
 See `usque/Makefile` and `luci-app-usque/Makefile` for the complete dependencies.
 
@@ -132,8 +180,9 @@ The account lives in `/etc/usque/config.json`, directory mode `700`, file mode `
 
 - Pick a TUN name not used by another network; the LAN device should belong to the firewall `lan` zone, `br-lan` by default.
 - With LAN takeover on, only forwarded IPv4 from the chosen device is handled. Private addresses, `100.64.0.0/10`, multicast and the WARP endpoint keep their original paths.
+- **Direct bypass**: list IPv4 addresses or CIDRs (comma or space separated, e.g. `203.0.113.0/24, 198.51.100.7`) to keep those destinations on the original route instead of the tunnel. IPv4 only; IPv6 is not taken over anyway.
 - **IPv6 is unchanged**; router DNS is unchanged too unless the DNS option is ticked.
-- With **Route LAN DNS into the tunnel** ticked, the chosen device's DNS goes through the in-tunnel resolvers (`1.1.1.1` / `1.0.0.1`); other clients and the router's own DNS are unaffected. This works by temporarily rewriting the query destination port, without touching the system's existing DNS hijack rules, and it reverts automatically on stop.
+- With **Route LAN DNS into the tunnel** ticked, the chosen device's DNS goes through the in-tunnel resolvers (`1.1.1.1` / `1.0.0.1`); other clients and the router's own DNS are unaffected. This works by temporarily rewriting the query destination port, without touching the system's existing DNS hijack rules, and it reverts automatically on stop; setting **LAN DNS encryption** to `DoH` additionally sends queries through a local `https-dns-proxy` (install it separately).
 - Do not treat it as a full-protocol, full-device VPN.
 - The router's main default route is untouched. If the standalone table `257`, mark `0x7573`, or priorities `25700/25701` are taken by another program, takeover is refused.
 - While enabled, a disappearing TUN keeps the blocking route and the taken-over IPv4 waits for reconnect; **the original path is restored after Usque stops**.
@@ -159,7 +208,9 @@ logread -e usque
 
 If the page still looks old after an upgrade or after replacing UI files (e.g. the overview page still carries the settings form), force-refresh once: `Cmd + Shift + R` on Mac, `Ctrl + Shift + R` on Windows.
 
-If the process shows as running but checks fail, first verify the actual proxy address, port, TUN routing, and external network. Changing the listen address may expose an unauthenticated SOCKS5 to other reachable clients — only use it on a trusted network and restrict the firewall.
+If the process shows as running but checks fail, first verify the actual proxy address, port, TUN routing, and external network. Changing the listen address may expose an unauthenticated proxy to other reachable clients — only use it on a trusted network and restrict the firewall. If checks time out or all fail while other websites work, switch **Transport** from HTTP/3 to HTTP/2 and test again to rule out blocked UDP; on success the overview shows the egress IP, region and Cloudflare colo, and `-` before a test or after a failure.
+
+Startup errors: `invalid_congestion` means the chosen TCP congestion control is not supported by the kernel — set it back to `Do not change` or pick an available algorithm; `dns_helper_missing` means `https-dns-proxy` is not installed — install it or set **LAN DNS encryption** back to `Off`; `invalid_dns` means the proxy DNS mode, DNS servers or DoH URL is invalid. If the endpoint subscription fails to download, check that the URL is reachable, uses `https://`, and the list contains valid public addresses.
 
 ## Maintenance and documentation
 

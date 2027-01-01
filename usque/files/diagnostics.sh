@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #
 # 一次探测三个目标：Cloudflare WARP 自身、境外站点（YouTube，走隧道）、境内站点（字节跳动，直连对照）。
-# 三个探测并行执行，总耗时约等于最慢的那个。
+# 三个探测并行执行，总耗时约等于最慢的那个。出口 IP、地区、colo 和实际协议取自 WARP 的 trace。
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 . /usr/share/usque/lib.sh
@@ -11,7 +11,7 @@ TMP=$(mktemp -d /tmp/usque-probe.XXXXXX)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 
 fail() {
-	printf '{"ok":false,"warp":"unknown","plus":false,"error":"%s","targets":[]}\n' "$1"
+	printf '{"ok":false,"warp":"unknown","plus":false,"ip":"","loc":"","colo":"","error":"%s","targets":[]}\n' "$1"
 	exit 0
 }
 
@@ -46,9 +46,17 @@ read_core
 start_pid=$core_pid
 TUNNEL_DNS=0
 
+proxy_user=$(uci -q get usque.main.proxy_user 2> /dev/null || true)
+proxy_pass=$(uci -q get usque.main.proxy_pass 2> /dev/null || true)
+auth=0
+if [ -n "$proxy_user" ] || [ -n "$proxy_pass" ]; then
+	valid_proxy_user "$proxy_user" && valid_proxy_pass "$proxy_pass" || fail invalid_config
+	auth=1
+fi
+
 mode=$(uci -q get usque.main.mode 2> /dev/null || echo unknown)
 case "$mode" in
-socks)
+socks | l4-socks)
 	bind=$(uci -q get usque.main.bind 2> /dev/null || echo 127.0.0.1)
 	port=$(uci -q get usque.main.port 2> /dev/null || echo 1080)
 	valid_bind "$bind" 2> /dev/null || fail invalid_config
@@ -57,6 +65,9 @@ socks)
 	case "$bind" in 0.0.0.0) bind=127.0.0.1 ;; ::) bind=::1 ;; esac
 	case "$bind" in *:*) proxy="[$bind]:$port" ;; *) proxy="$bind:$port" ;; esac
 	CURL="curl --socks5-hostname $proxy"
+	if [ "$auth" = 1 ]; then
+		CURL="$CURL --proxy-user $proxy_user:$proxy_pass"
+	fi
 	;;
 tun)
 	iface=$(uci -q get usque.main.ifname 2> /dev/null || echo usque)
@@ -77,6 +88,11 @@ esac
 	warp=$(sed -n 's/^warp=\([A-Za-z0-9_-]*\)$/\1/p' "$TMP/warp.trace" 2> /dev/null | head -n 1 || true)
 	case "$warp" in on | plus | off) printf '%s' "$warp" > "$TMP/warp.state" ;; *) printf 'unknown' > "$TMP/warp.state" ;; esac
 	to_ms "$total" > "$TMP/warp.ms" 2> /dev/null || true
+	exit_ip=$(sed -n 's/^ip=\([0-9.]*\)$/\1/p' "$TMP/warp.trace" 2> /dev/null | head -n 1 || true)
+	valid_ipv4 "$exit_ip" || exit_ip=
+	printf '%s' "$exit_ip" > "$TMP/warp.ip"
+	sed -n 's/^loc=\([A-Za-z0-9-]*\)$/\1/p' "$TMP/warp.trace" 2> /dev/null | head -n 1 > "$TMP/warp.loc" || true
+	sed -n 's/^colo=\([A-Za-z0-9]*\)$/\1/p' "$TMP/warp.trace" 2> /dev/null | head -n 1 > "$TMP/warp.colo" || true
 ) &
 
 (
@@ -123,6 +139,11 @@ case "$warp" in on | plus | off) : ;; *) warp=unknown ;; esac
 plus=false
 [ "$warp" = plus ] && plus=true
 
+exit_ip=$(tr -cd '0-9.' < "$TMP/warp.ip" 2> /dev/null || true)
+valid_ipv4 "$exit_ip" || exit_ip=
+loc=$(tr -cd 'A-Za-z0-9-' < "$TMP/warp.loc" 2> /dev/null | cut -c1-8 || true)
+colo=$(tr -cd 'A-Za-z0-9' < "$TMP/warp.colo" 2> /dev/null | cut -c1-8 || true)
+
 target_json() {
 	id=$1
 	code=$(cat "$TMP/$id.code" 2> /dev/null || true)
@@ -143,6 +164,6 @@ warp_json() {
 
 case "$warp" in on | plus) probe_ok=true ;; *) probe_ok=false ;; esac
 
-printf '{"ok":%s,"warp":"%s","plus":%s,"error":"","targets":[%s,%s,%s]}\n' \
-	"$probe_ok" "$warp" "$plus" \
+printf '{"ok":%s,"warp":"%s","plus":%s,"ip":"%s","loc":"%s","colo":"%s","error":"","targets":[%s,%s,%s]}\n' \
+	"$probe_ok" "$warp" "$plus" "$exit_ip" "$loc" "$colo" \
 	"$(warp_json)" "$(target_json youtube)" "$(target_json domestic)"

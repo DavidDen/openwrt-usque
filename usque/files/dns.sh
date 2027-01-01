@@ -36,21 +36,77 @@ drop_legacy_section() {
 }
 
 port_listening() {
-	netstat -lnu 2> /dev/null | grep -q ":$USQUE_DNS_PORT "
+	netstat -lnu 2> /dev/null | grep -q ":$1 "
+}
+
+doh_alive() { pid_alive "$USQUE_DOH_PID"; }
+
+doh_stop() {
+	if doh_alive; then kill "$(cat "$USQUE_DOH_PID" 2> /dev/null)" 2> /dev/null || true; fi
+	i=0
+	while doh_alive && [ "$i" -lt 5 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	rm -f "$USQUE_DOH_PID"
+}
+
+# DoH 由 OpenWrt 的 https-dns-proxy 程序提供（本包不捆绑 DNS 客户端，按需安装）。
+# 只监听本机回环，dnsmasq 把查询转给它，它自己用 HTTPS 访问 DoH 服务器。
+doh_start() {
+	doh_alive && return 0
+	port_listening "$USQUE_DOH_PORT" && return 1
+	helper=
+	for candidate in /usr/sbin/https-dns-proxy /usr/bin/https-dns-proxy; do
+		if [ -x "$candidate" ]; then
+			helper=$candidate
+			break
+		fi
+	done
+	[ -n "$helper" ] || fail dns_helper_missing
+	url=$(uci -q get usque.main.lan_dns_doh_url 2> /dev/null || true)
+	[ -n "$url" ] || url=https://1.1.1.1/dns-query
+	valid_url "$url" 512 || fail dns_invalid_url
+	"$helper" -a 127.0.0.1 -p "$USQUE_DOH_PORT" -r "$url" \
+		-b "$USQUE_DNS_UPSTREAM,$USQUE_DNS_UPSTREAM2" -4 9>&- > /dev/null 2>&1 &
+	pid=$!
+	printf '%s\n' "$pid" > "$USQUE_DOH_PID"
+	i=0
+	while [ "$i" -lt 5 ]; do
+		port_listening "$USQUE_DOH_PORT" && return 0
+		kill -0 "$pid" 2> /dev/null || break
+		sleep 1
+		i=$((i + 1))
+	done
+	doh_stop
+	return 1
 }
 
 resolver_start() {
+	enc=
 	dns_alive && return 0
-	port_listening && return 1
+	port_listening "$USQUE_DNS_PORT" && return 1
+	enc=$(uci -q get usque.main.lan_dns_enc 2> /dev/null || true)
 	# fd 9 是路由锁，不能让常驻进程继承
-	dnsmasq --conf-file=/dev/null --pid-file="$USQUE_DNS_PID" --port="$USQUE_DNS_PORT" \
-		--interface="$lan" --except-interface=lo --bind-dynamic \
-		--no-resolv --no-hosts --cache-size=0 --all-servers \
-		--server="$USQUE_DNS_UPSTREAM" --server="$USQUE_DNS_UPSTREAM2" 9>&- || return 1
+	if [ "$enc" = doh ]; then
+		doh_start || return 1
+		dnsmasq --conf-file=/dev/null --pid-file="$USQUE_DNS_PID" --port="$USQUE_DNS_PORT" \
+			--interface="$lan" --except-interface=lo --bind-dynamic \
+			--no-resolv --no-hosts --cache-size=0 --all-servers \
+			--server="127.0.0.1#$USQUE_DOH_PORT" 9>&- || {
+			doh_stop
+			return 1
+		}
+	else
+		dnsmasq --conf-file=/dev/null --pid-file="$USQUE_DNS_PID" --port="$USQUE_DNS_PORT" \
+			--interface="$lan" --except-interface=lo --bind-dynamic \
+			--no-resolv --no-hosts --cache-size=0 --all-servers \
+			--server="$USQUE_DNS_UPSTREAM" --server="$USQUE_DNS_UPSTREAM2" 9>&- || return 1
+	fi
 	# BusyBox 的 sleep 不吃小数，按秒重试
 	i=0
 	while [ "$i" -lt 5 ]; do
-		port_listening && return 0
+		port_listening "$USQUE_DNS_PORT" && return 0
 		sleep 1
 		i=$((i + 1))
 	done
@@ -58,13 +114,14 @@ resolver_start() {
 }
 
 resolver_stop() {
-	if dns_alive; then kill "$(cat "$USQUE_DNS_PID")" 2> /dev/null || true; fi
+	if dns_alive; then kill "$(cat "$USQUE_DNS_PID" 2> /dev/null)" 2> /dev/null || true; fi
 	i=0
 	while dns_alive && [ "$i" -lt 5 ]; do
 		sleep 1
 		i=$((i + 1))
 	done
 	rm -f "$USQUE_DNS_PID"
+	doh_stop
 }
 
 nft_dns_off() {

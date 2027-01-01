@@ -262,7 +262,7 @@ body[data-theme='dark'] .usque-app {
 /* 事实区：iOS 式「标签 / 值」两列 */
 .usque-facts {
 	display: grid;
-	grid-template-columns: 1fr 1.3fr 1fr;
+	grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
 	margin: 16px 0 0;
 	padding: 16px 0;
 	border-top: 1px solid var(--uq-hairline);
@@ -411,6 +411,57 @@ body[data-theme='dark'] .usque-app {
 }
 
 /* ---------- 表单：清掉主题卡片样式 ---------- */
+
+/* 设置页标签：跟随卡片主题变量，覆盖各主题对 cbi-tabmenu 的默认外观 */
+.usque-app .cbi-tabmenu {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	height: auto;
+	margin: 0 0 14px;
+	padding: 3px;
+	list-style: none;
+	background: var(--uq-subcard);
+	border: 1px solid var(--uq-hairline);
+	border-radius: 999px;
+}
+
+.usque-app .cbi-tabmenu > li {
+	flex: 0 1 auto;
+	display: block;
+	height: auto;
+	max-width: none;
+	margin: 0;
+	background: transparent;
+	border: 0;
+	border-radius: 999px;
+	color: var(--uq-muted);
+}
+
+.usque-app .cbi-tabmenu > li > a {
+	display: block;
+	padding: 5px 14px;
+	border-radius: 999px;
+	color: inherit;
+	font-size: 12.5px;
+	font-weight: 500;
+	line-height: 1.4;
+	white-space: nowrap;
+}
+
+.usque-app .cbi-tabmenu > li.cbi-tab {
+	background: var(--uq-card);
+	color: inherit;
+	box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+.usque-app .cbi-tabmenu > li.cbi-tab > a {
+	font-weight: 600;
+}
+
+.usque-app .cbi-tabmenu > li.cbi-tab-disabled:hover {
+	background: var(--uq-hover);
+}
 
 .usque-app .cbi-map {
 	margin: 0;
@@ -774,11 +825,20 @@ body[data-theme='dark'] .usque-app {
 
 .usque-probe-row {
 	display: grid;
-	grid-template-columns: 22px minmax(0, 1fr) auto;
+	grid-template-columns: 22px minmax(0, 1fr) auto auto;
 	align-items: center;
 	gap: 10px;
 	padding: 9px 2px;
 	font-size: 13px;
+}
+
+.usque-probe-ms {
+	min-width: 56px;
+	text-align: right;
+	color: var(--uq-muted);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
 }
 
 .usque-probe-icon {
@@ -962,6 +1022,14 @@ body[data-theme='dark'] .usque-app {
 	line-height: 1.65;
 }
 
+.usque-modal .usque-field {
+	display: grid;
+	gap: 6px;
+	margin: 14px 0 18px;
+	color: var(--uq-muted);
+	font-size: 12.5px;
+}
+
 .usque-modal .usque-consent {
 	margin: 16px 0 20px;
 }
@@ -986,6 +1054,50 @@ body[data-theme='dark'] .usque-app {
 	display: flex;
 	justify-content: flex-end;
 	gap: 8px;
+}
+
+.usque-modal .usque-endpoint-list {
+	max-height: 46vh;
+	overflow-y: auto;
+	border: 1px solid var(--uq-field-border);
+	border-radius: 8px;
+	margin: 12px 0 16px;
+}
+
+.usque-modal .usque-endpoint-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 8px 12px;
+	border-top: 1px solid var(--uq-field-border);
+}
+
+.usque-modal .usque-endpoint-row:first-child {
+	border-top: 0;
+}
+
+.usque-modal .usque-endpoint-info {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.usque-modal .usque-endpoint-addr {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	font-size: 12.5px;
+	word-break: break-all;
+}
+
+.usque-modal .usque-endpoint-note {
+	color: var(--uq-muted);
+	font-size: 12px;
+}
+
+.usque-modal .usque-endpoint-list .usque-hint {
+	margin: 0;
+	padding: 12px;
 }
 
 .usque-button-danger {

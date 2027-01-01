@@ -22,10 +22,25 @@ fi
 raw=$(uci -q get usque.main.device_name || true)
 name=$(printf '%s' "$raw" | tr -cd 'A-Za-z0-9._-' | cut -c1-32)
 [ -n "$name" ] || name=OpenWrt
+# Zero Trust 团队令牌（JWT）与设备密钥类型都是可选注册参数
+team_token=$(uci -q get usque.main.team_token || true)
+if [ -n "$team_token" ] && ! valid_team_token "$team_token"; then
+	echo invalid
+	exit 1
+fi
+key_type=$(uci -q get usque.main.key_type || true)
+case "$key_type" in '' | secp256r1) key_type=secp256r1 ;; secp384r1) : ;; *)
+	echo invalid
+	exit 1
+	;;
+esac
 tmpdir=$(mktemp -d /etc/usque/.register.XXXXXX)
 trap 'rm -rf "$tmpdir"' EXIT HUP INT TERM
 tmpconf=$tmpdir/config.json
-if ! timeout -k 2 20 /usr/bin/usque -c "$tmpconf" register -a -n "$name" > /dev/null 2>&1; then
+set -- -a -n "$name"
+if [ -n "$team_token" ]; then set -- "$@" --jwt "$team_token"; fi
+if [ "$key_type" != secp256r1 ]; then set -- "$@" --key-type "$key_type"; fi
+if ! timeout -k 2 25 /usr/bin/usque -c "$tmpconf" register "$@" < /dev/null > /dev/null 2>&1; then
 	echo failed
 	exit 1
 fi
@@ -33,7 +48,7 @@ fi
 	echo failed
 	exit 1
 }
-for field in id private_key access_token endpoint_v4; do
+for field in id private_key access_token endpoint_v4 endpoint_pub_key; do
 	value=$(jsonfilter -i "$tmpconf" -e "@.$field" 2> /dev/null || true)
 	[ -n "$value" ] && [ "$value" != null ] || {
 		echo failed

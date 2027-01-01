@@ -14,6 +14,8 @@ USQUE_DNS_PID=/var/run/usque/dns.pid
 USQUE_DNS_PORT=25753
 USQUE_DNS_UPSTREAM=1.1.1.1
 USQUE_DNS_UPSTREAM2=1.0.0.1
+USQUE_DOH_PORT=25754
+USQUE_DOH_PID=/var/run/usque/doh.pid
 
 # busybox 升级会盖掉 /sbin/ip，直接用 ip-full 本体
 ip() {
@@ -72,6 +74,86 @@ valid_endpoint() {
 valid_ifname() {
 	case "$1" in '' | *[!A-Za-z0-9._-]*) return 1 ;; esac
 	echo "$1" | grep -Eq '^[A-Za-z][A-Za-z0-9._-]{0,14}$'
+}
+
+valid_hostname() {
+	case "$1" in '' | *[!A-Za-z0-9.-]*) return 1 ;; esac
+	[ "${#1}" -le 253 ] || return 1
+	echo "$1" | awk -F. 'NF == 0 { exit 1 }
+		{
+			for (i = 1; i <= NF; i++)
+				if ($i == "" || length($i) > 63 || $i !~ /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/) exit 1
+		}'
+}
+
+valid_mtu() {
+	case "$1" in '' | *[!0-9]*) return 1 ;; esac
+	[ "${#1}" -le 4 ] || return 1
+	[ "$1" -ge 1280 ] && [ "$1" -le 1500 ]
+}
+
+valid_proxy_user() {
+	[ -n "$1" ] && [ "${#1}" -le 64 ] || return 1
+	case "$1" in *[!A-Za-z0-9._~!@#%+=,/-]*) return 1 ;; esac
+}
+
+valid_proxy_pass() {
+	[ -n "$1" ] && [ "${#1}" -le 64 ] || return 1
+	case "$1" in *[!A-Za-z0-9._~!@#%+=:,/-]*) return 1 ;; esac
+}
+
+valid_team_token() {
+	[ -n "$1" ] && [ "${#1}" -le 4096 ] || return 1
+	case "$1" in *[!A-Za-z0-9._~+=/-]*) return 1 ;; esac
+}
+
+# https:// 链接，限制长度并排除空白、引号、反斜杠等会破坏 shell/JSON 的字符
+valid_url() {
+	local value=$1 limit=${2:-2048}
+	[ -n "$value" ] && [ "${#value}" -le "$limit" ] || return 1
+	case "$value" in https://?*) : ;; *) return 1 ;; esac
+	printf '%s\n' "$value" | grep -Eq '^https://[A-Za-z0-9._~:/?#@!$&()*+,;=%-]+$'
+}
+
+# 含前缀长度的 IPv4 CIDR，或单个 IPv4 地址（route.sh 按 /32 处理）
+valid_cidr() {
+	local addr prefix
+	addr=${1%/*}
+	prefix=
+	case "$1" in
+	*/*)
+		prefix=${1#*/}
+		case "$prefix" in '' | *[!0-9]*) return 1 ;; esac
+		prefix=$(printf '%s' "$prefix" | sed 's/^0*\([0-9]\)/\1/')
+		[ "${#prefix}" -le 2 ] && [ "$prefix" -le 32 ] || return 1
+		;;
+	esac
+	valid_ipv4 "$addr"
+}
+
+valid_bypass_list() {
+	local item oldifs
+	oldifs=$IFS
+	IFS=' ,'
+	# shellcheck disable=SC2086
+	set -- $1
+	IFS=$oldifs
+	for item in "$@"; do
+		valid_cidr "$item" || return 1
+	done
+}
+
+# 代理模式（SOCKS/HTTP/L4）的 DNS 列表，逗号或空格分隔的 IPv4/IPv6
+valid_dns_list() {
+	local item oldifs
+	oldifs=$IFS
+	IFS=' ,'
+	# shellcheck disable=SC2086
+	set -- $1
+	IFS=$oldifs
+	for item in "$@"; do
+		valid_ipv4 "$item" || valid_ipv6 "$item" || return 1
+	done
 }
 
 lan_in_zone() {

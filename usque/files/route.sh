@@ -64,6 +64,15 @@ sweep_orphans() {
 	rm -f "$USQUE_ROUTE_STATE"
 }
 
+# 直连列表：先有私网与 WARP 端点，再并入用户配置的 IPv4/CIDR（单个地址按 /32），去重后写进 nft 集合
+append_bypass() {
+	local cidr
+	cidr=$1
+	case "$cidr" in */*) : ;; *) cidr="$cidr/32" ;; esac
+	case ", $bypass_v4, " in *", $cidr, "*) return 0 ;; esac
+	bypass_v4="$bypass_v4, $cidr"
+}
+
 case "$cmd" in
 prepare)
 	valid_route || {
@@ -72,6 +81,11 @@ prepare)
 	}
 	check_devices || {
 		echo device_conflict >&2
+		exit 1
+	}
+	bypass_user=$(uci -q get usque.main.bypass_cidrs 2> /dev/null || true)
+	valid_bypass_list "$bypass_user" || {
+		echo invalid_bypass >&2
 		exit 1
 	}
 	mkdir -p /var/run/usque
@@ -131,9 +145,8 @@ prepare)
 			exit 1
 		fi
 		bypass_v4="0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4"
-		if valid_ipv4 "$endpoint"; then
-			bypass_v4="$bypass_v4, $endpoint"
-		fi
+		if valid_ipv4 "$endpoint"; then append_bypass "$endpoint"; fi
+		for cidr in $(printf '%s' "$bypass_user" | tr ',' ' '); do append_bypass "$cidr"; done
 		nft -f - << EOF
 table inet usque {
  comment "managed-by-usque"
@@ -146,7 +159,8 @@ table inet usque {
 EOF
 		release_lock
 	fi
-	if [ "$route_dns" = 1 ] && ! /usr/share/usque/dns.sh on "$token" "$lan"; then
+	if [ "$route_dns" = 1 ] && ! dns_out=$(/usr/share/usque/dns.sh on "$token" "$lan" 2>&1); then
+		[ -n "$dns_out" ] && printf '%s\n' "$dns_out" >&2
 		acquire_lock
 		owner_cleanup_locked "$token"
 		release_lock

@@ -35,19 +35,39 @@ fail_start() {
 	return 1
 }
 
-# 入口 IP 可覆盖：账户里的端点被封或改走 IPv6 时换一个，账户文件保持不动
+# 入口 IP 可覆盖：账户里的端点被封或改走 IPv6 时换一个，账户文件保持不动。
+# HTTP/2 模式读的是 endpoint_h2_v4 / endpoint_h2_v6，老配置可能没有这两个字段。
 build_runtime_conf() {
 	field=$1
 	override=$2
 	mkdir -p /var/run/usque
 	cp "$USQUE_CONF" "$USQUE_RUNTIME_CONF" || return 1
 	chmod 600 "$USQUE_RUNTIME_CONF"
-	sed -i "s#\"$field\"[[:space:]]*:[[:space:]]*\"[^\"]*\"#\"$field\": \"$override\"#" "$USQUE_RUNTIME_CONF"
+	if grep -q "\"$field\"[[:space:]]*:" "$USQUE_RUNTIME_CONF"; then
+		sed -i "s#\"$field\"[[:space:]]*:[[:space:]]*\"[^\"]*\"#\"$field\": \"$override\"#" "$USQUE_RUNTIME_CONF"
+	else
+		awk -v field="$field" -v value="$override" '
+			{ line[NR] = $0 }
+			END {
+				for (i = NR; i >= 1; i--) {
+					if (line[i] ~ /}/) {
+						sub(/}/, ",\n  \"" field "\": \"" value "\"\n}", line[i])
+						break
+					}
+				}
+				for (i = 1; i <= NR; i++) print line[i]
+			}' "$USQUE_RUNTIME_CONF" > "$USQUE_RUNTIME_CONF.tmp" && mv -f "$USQUE_RUNTIME_CONF.tmp" "$USQUE_RUNTIME_CONF" || return 1
+	fi
+	chmod 600 "$USQUE_RUNTIME_CONF"
 	[ "$(jsonfilter -i "$USQUE_RUNTIME_CONF" -e "@.$field" 2> /dev/null || true)" = "$override" ]
 }
 
 start_service() {
 	local mode bind port ifname routelan routelans lan endpoint endpoint_override use_ipv6 conf
+	local transport connect_port mtu sni proxy_user proxy_pass bypass_list
+	local ep_v4_field ep_v6_field ep_v4_default
+	local require_pq dns_mode dns_servers dns_list dns
+	local tcp_congestion lan_dns_enc lan_dns_doh_url
 	pkg_start_blocked && return 0
 	config_load usque
 	config_get mode main mode socks
@@ -67,19 +87,99 @@ start_service() {
 		fail_start account_missing
 		return 1
 	}
+	case "$mode" in socks | l4-socks | tun) : ;; *)
+		fail_start invalid_mode
+		return 1
+		;;
+	esac
+	config_get transport main transport h3
+	[ -n "$transport" ] || transport=h3
+	case "$transport" in h3 | h2) : ;; *)
+		fail_start invalid_transport
+		return 1
+		;;
+	esac
+	# L4 模式只支持 HTTP/3，不提供 --http2
+	case "$mode" in
+	l4-socks)
+		[ "$transport" = h3 ] || {
+			fail_start invalid_transport
+			return 1
+		}
+		;;
+	esac
+	config_get_bool require_pq main require_pq 0
+	config_get connect_port main connect_port ''
+	[ -n "$connect_port" ] || connect_port=443
+	valid_port "$connect_port" || {
+		fail_start invalid_port
+		return 1
+	}
+	connect_port=$(normalize_port "$connect_port")
+	config_get mtu main mtu ''
+	[ -n "$mtu" ] || mtu=1280
+	valid_mtu "$mtu" || {
+		fail_start invalid_mtu
+		return 1
+	}
+	config_get sni main sni ''
+	[ -z "$sni" ] || valid_hostname "$sni" || {
+		fail_start invalid_sni
+		return 1
+	}
+	config_get proxy_user main proxy_user ''
+	config_get proxy_pass main proxy_pass ''
+	if [ -n "$proxy_user" ] || [ -n "$proxy_pass" ]; then
+		valid_proxy_user "$proxy_user" && valid_proxy_pass "$proxy_pass" || {
+			fail_start invalid_proxy_auth
+			return 1
+		}
+	fi
+	config_get dns_mode main dns_mode default
+	[ -n "$dns_mode" ] || dns_mode=default
+	case "$dns_mode" in default | local | system) : ;; *)
+		fail_start invalid_dns
+		return 1
+		;;
+	esac
+	config_get dns_servers main dns_servers ''
+	valid_dns_list "$dns_servers" || {
+		fail_start invalid_dns
+		return 1
+	}
+	config_get tcp_congestion main tcp_congestion default
+	[ -n "$tcp_congestion" ] || tcp_congestion=default
+	case "$tcp_congestion" in default | cubic | bbr | reno) : ;; *)
+		fail_start invalid_congestion
+		return 1
+		;;
+	esac
+	apply_tcp_congestion "$tcp_congestion" || {
+		fail_start invalid_congestion
+		return 1
+	}
 	use_ipv6=0
 	conf=$USQUE_CONF
+	if [ "$transport" = h2 ]; then
+		ep_v4_field=endpoint_h2_v4
+		ep_v6_field=endpoint_h2_v6
+		ep_v4_default=162.159.198.2
+	else
+		ep_v4_field=endpoint_v4
+		ep_v6_field=endpoint_v6
+		ep_v4_default=
+	fi
 	config_get endpoint_override main endpoint ''
 	if [ "$endpoint_override" = auto6 ]; then
 		use_ipv6=1
-		endpoint=$(jsonfilter -i "$conf" -e '@.endpoint_v6' 2> /dev/null || true)
+		endpoint=$(jsonfilter -i "$conf" -e "@.$ep_v6_field" 2> /dev/null || true)
 		valid_ipv6 "$endpoint" || {
 			fail_start invalid_endpoint
 			return 1
 		}
 	elif [ -n "$endpoint_override" ]; then
 		if valid_ipv4 "$endpoint_override"; then
-			build_runtime_conf endpoint_v4 "$endpoint_override" || {
+			build_runtime_conf "$ep_v4_field" "$endpoint_override" || {
 				fail_start route_failed
 				return 1
 			}
@@ -87,7 +187,7 @@ start_service() {
 			endpoint=$endpoint_override
 		elif valid_ipv6 "$endpoint_override"; then
 			use_ipv6=1
-			build_runtime_conf endpoint_v6 "$endpoint_override" || {
+			build_runtime_conf "$ep_v6_field" "$endpoint_override" || {
 				fail_start route_failed
 				return 1
 			}
@@ -98,13 +198,9 @@ start_service() {
 			return 1
 		fi
 	else
-		endpoint=$(jsonfilter -i "$conf" -e '@.endpoint_v4' 2> /dev/null || true)
+		endpoint=$(jsonfilter -i "$conf" -e "@.$ep_v4_field" 2> /dev/null || true)
+		[ -n "$endpoint" ] || endpoint=$ep_v4_default
 	fi
-	case "$mode" in socks | tun) : ;; *)
-		echo invalid_mode >&2
-		return 1
-		;;
-	esac
 
 	if [ "$mode" = tun ]; then
 		config_get ifname main ifname usque
@@ -113,6 +209,26 @@ start_service() {
 			fail_start invalid_interface
 			return 1
 		}
+		config_get bypass_list main bypass_cidrs ''
+		valid_bypass_list "$bypass_list" || {
+			fail_start invalid_bypass
+			return 1
+		}
+		config_get lan_dns_enc main lan_dns_enc off
+		[ -n "$lan_dns_enc" ] || lan_dns_enc=off
+		case "$lan_dns_enc" in off | doh) : ;; *)
+			fail_start invalid_dns
+			return 1
+			;;
+		esac
+		if [ "$lan_dns_enc" = doh ]; then
+			config_get lan_dns_doh_url main lan_dns_doh_url ''
+			[ -n "$lan_dns_doh_url" ] || lan_dns_doh_url=https://1.1.1.1/dns-query
+			valid_url "$lan_dns_doh_url" 512 || {
+				fail_start invalid_dns
+				return 1
+			}
+		fi
 		if [ "$routelan" = 1 ]; then valid_endpoint "$endpoint" && valid_ifname "$lan" || {
 			fail_start route_failed
 			return 1
@@ -136,20 +252,28 @@ start_service() {
 			[ "$(cat "$USQUE_INSTANCE" 2> /dev/null || true)" = "$instance" ] && rm -f "$USQUE_INSTANCE"
 			/usr/share/usque/route.sh stop "$instance" "$ifname" "$lan" "$routelan" "$endpoint" "$routelans" || true
 			case "$prepare_out" in
+				*dns_helper_missing*) fail_start dns_helper_missing ;;
 				*dns_*) fail_start dns_failed ;;
+				*bypass*) fail_start invalid_bypass ;;
 				*) fail_start route_failed ;;
 			esac
 			return 1
 		}
+		# 先收齐参数再交给 procd，避免为每种组合复制整段命令
+		set -- -c "$conf"
+		[ "$require_pq" = 1 ] && set -- "$@" --require-pq
+		set -- "$@" nativetun
+		[ "$use_ipv6" = 1 ] && set -- "$@" -6
+		set -- "$@" -n "$ifname" --always-reconnect
+		[ "$transport" = h2 ] && set -- "$@" --http2
+		[ "$connect_port" = 443 ] || set -- "$@" -P "$connect_port"
+		[ "$mtu" = 1280 ] || set -- "$@" -m "$mtu"
+		[ -z "$sni" ] || set -- "$@" -s "$sni"
 		procd_open_instance core
 		procd_set_param stderr 1
 		procd_set_param respawn
 		procd_set_param pidfile /var/run/usque.pid
-		if [ "$use_ipv6" = 1 ]; then
-			procd_set_param command /usr/bin/usque -c "$conf" nativetun -6 -n "$ifname" --always-reconnect
-		else
-			procd_set_param command /usr/bin/usque -c "$conf" nativetun -n "$ifname" --always-reconnect
-		fi
+		procd_set_param command /usr/bin/usque "$@"
 		procd_close_instance
 		procd_open_instance route
 		procd_set_param stderr 1
@@ -161,10 +285,6 @@ start_service() {
 
 	config_get bind main bind 127.0.0.1
 	config_get port main port 1080
-	[ "$mode" = socks ] || {
-		fail_start invalid_mode
-		return 1
-	}
 	valid_bind "$bind" || {
 		fail_start invalid_bind
 		return 1
@@ -174,16 +294,60 @@ start_service() {
 		return 1
 	}
 	port=$(normalize_port "$port")
+	set -- -c "$conf"
+	[ "$require_pq" = 1 ] && set -- "$@" --require-pq
+	case "$mode" in
+	l4-socks) set -- "$@" l4-socks ;;
+	*) set -- "$@" socks ;;
+	esac
+	[ "$use_ipv6" = 1 ] && set -- "$@" -6
+	set -- "$@" -b "$bind" -p "$port"
+	# L4 模式是 TCP-only 的轻量实现：没有 --always-reconnect、--http2、-m、-s
+	case "$mode" in
+	l4-socks) : ;;
+	*) set -- "$@" --always-reconnect ;;
+	esac
+	[ -z "$proxy_user" ] || set -- "$@" -u "$proxy_user" -w "$proxy_pass"
+	case "$mode" in
+	l4-socks) : ;;
+	*) [ "$transport" = h2 ] && set -- "$@" --http2 ;;
+	esac
+	[ "$connect_port" = 443 ] || set -- "$@" -P "$connect_port"
+	case "$mode" in
+	l4-socks) : ;;
+	*)
+		[ "$mtu" = 1280 ] || set -- "$@" -m "$mtu"
+		[ -z "$sni" ] || set -- "$@" -s "$sni"
+		;;
+	esac
+	# -d 可重复；-l 本地解析，--system-dns 配合 -l 使用路由器系统解析器
+	dns_list=$(printf '%s' "$dns_servers" | tr ',' ' ')
+	for dns in $dns_list; do
+		set -- "$@" -d "$dns"
+	done
+	case "$dns_mode" in
+	local) set -- "$@" -l ;;
+	system) set -- "$@" -l --system-dns ;;
+	esac
 	procd_open_instance core
 	procd_set_param stderr 1
 	procd_set_param respawn
 	procd_set_param pidfile /var/run/usque.pid
-	if [ "$use_ipv6" = 1 ]; then
-		procd_set_param command /usr/bin/usque -c "$conf" socks -6 -b "$bind" -p "$port" --always-reconnect
-	else
-		procd_set_param command /usr/bin/usque -c "$conf" socks -b "$bind" -p "$port" --always-reconnect
-	fi
+	procd_set_param command /usr/bin/usque "$@"
 	procd_close_instance
+}
+
+# 仅调整路由器内核 TCP 拥塞控制（影响 HTTP/2 与路由器 TCP）；HTTP/3 的 QUIC
+# 拥塞控制由上游固定为 reno，无法在这里选择。
+apply_tcp_congestion() {
+	local wanted=$1 available current
+	[ -n "$wanted" ] && [ "$wanted" != default ] || return 0
+	case "$wanted" in *[!a-z0-9_]*) return 1 ;; esac
+	available=$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2> /dev/null || true)
+	case " $available " in *" $wanted "*) : ;; *) return 1 ;; esac
+	current=$(cat /proc/sys/net/ipv4/tcp_congestion_control 2> /dev/null || true)
+	[ "$current" = "$wanted" ] && return 0
+	printf '%s\n' "$wanted" > /proc/sys/net/ipv4/tcp_congestion_control 2> /dev/null
 }
 
 stop_service() {
