@@ -27,8 +27,8 @@ No provider, no subscription, no Cloudflare account, and no hand-written configu
 | It can | It cannot |
 | --- | --- |
 | Change your egress IP; ordinary web browsing goes over the Cloudflare line | No country or egress-region selection (Cloudflare picks the nearest egress; the UI only shows the actual one) |
-| Encrypt this leg of the connection, with a choice of HTTP/3 or HTTP/2 (L4 mode is HTTP/3 only) | No domain-based split routing; it cannot decide per-site whether to proxy or go direct. TUN only supports IPv4 CIDR bypass |
-| Local SOCKS5 proxy (standard or L4 TCP-only, with optional username and password, IPv6 listen support), or route a chosen LAN device's IPv4/IPv6 through the tunnel | No geo-unblocking; streaming services still detect your region; IPv6 takeover is NAT66 masquerade, so privacy-extension addresses do not survive the tunnel |
+| Encrypt this leg of the connection, with a choice of HTTP/3 or HTTP/2 (HTTP/3 only when UDP forwarding is off) | No domain-based split routing; it cannot decide per-site whether to proxy or go direct. TUN only supports IPv4 CIDR bypass |
+| Local SOCKS5 proxy (with optional username and password, IPv6 listen support, switchable UDP forwarding), or route a chosen LAN device's IPv4/IPv6 through the tunnel | No geo-unblocking; streaming services still detect your region; IPv6 takeover is NAT66 masquerade, so privacy-extension addresses do not survive the tunnel |
 | Endpoint subscription list, mandatory post-quantum key exchange, DoH for LAN DNS, TCP congestion control, custom endpoint/port/SNI, WARP+ license binding and Zero Trust team-token registration | Not a full-device, full-protocol VPN: ordinary local requests are not captured automatically; no HTTP proxy mode. HTTP/3 QUIC congestion control is fixed to Reno upstream and cannot be switched |
 
 If you need per-site routing, node selection, or provider subscriptions, use something like Clash / mihomo. Usque is just one fixed egress pipe: good enough and hassle-free, but no replacement for a full proxy setup; endpoint subscriptions only switch the entry point from your own HTTPS list, not provider nodes.
@@ -36,7 +36,7 @@ If you need per-site routing, node selection, or provider subscriptions, use som
 ### Three steps to get going
 
 1. In Services → Usque, click **Register account** and accept the terms. Credentials are requested automatically; no Cloudflare sign-up is needed.
-2. Pick a mode: SOCKS5 uses the default `127.0.0.1:1080` (or choose `SOCKS5 · TCP only (L4)`); to route a whole device, choose TUN and specify the LAN device (pre-filled by default).
+2. Pick a mode: SOCKS5 uses the default `127.0.0.1:1080` (UDP forwarding is on by default and can be turned off below); to route a whole device, choose TUN and specify the LAN device (pre-filled by default).
 3. Tick **Enable and autostart** → Save & Apply → click **Check connection**. It is only really up when you see `warp=on`. The check runs only when you press the button; opening or refreshing the page does not start a test.
 
 <details>
@@ -70,7 +70,7 @@ By default it uses the Cloudflare WARP entry recorded in the account over HTTP/3
 - **Transport**: `HTTP/3 · QUIC` by default. When UDP 443 is blocked or QUIC is unstable, switch to `HTTP/2 · TCP`. HTTP/2 reads `endpoint_h2_v4` / `endpoint_h2_v6` from the account and falls back to the default entry `162.159.198.2` for older accounts without those fields.
 - **Endpoint address**: pick another preset entry from the dropdown, or choose the IPv6 entry recorded in the account (`-6` is added automatically).
 - **Endpoint port / tunnel MTU / TLS server name (SNI)**: `443`, `1280` and the upstream default respectively. Change them only when the network or the server requires it; for Zero Trust set the SNI to `zt-masque.cloudflareclient.com`.
-- **L4 port and endpoint**: `l4-socks` uses the same endpoint, port and IPv6 choices above, but supports HTTP/3 only and ignores MTU and SNI.
+- **UDP forwarding switch**: **UDP forwarding** on the Connection tab is on by default (SOCKS5 relays UDP over MASQUE CONNECT-UDP). Turning it off switches the proxy to the TCP-only L4 engine, HTTP/3 only, ignoring MTU and SNI; endpoint and port settings still apply.
 
 Preset entries: `162.159.198.1`, `162.159.198.2`, `162.159.198.3`, `162.159.192.1`, `162.159.193.1`, `162.159.195.1`, `162.159.204.1`.
 
@@ -100,17 +100,17 @@ Set an HTTPS plain-text list URL under **Endpoint subscription URL** on the **Tr
 ## Post-quantum, L4 and congestion control
 
 - **Require post-quantum key exchange**: adds `--require-pq` to the core, allowing only the hybrid X25519MLKEM768 key exchange and aborting otherwise; endpoint signatures stay classical.
-- **SOCKS5 · TCP only (L4)**: `l4-socks` opens one direct HTTP/3 CONNECT stream per TCP connection, skips UDP and uses less CPU; it supports HTTP/3 only and ignores **Tunnel MTU** and **TLS server name (SNI)** (the core uses its own fixed SNI). Listen address, port, authentication, endpoint/port, the post-quantum switch and proxy DNS settings still apply; there is no `--always-reconnect`.
+- **UDP forwarding (SOCKS5)**: turning it off switches the proxy to the TCP-only L4 engine (`l4-socks`): one direct HTTP/3 CONNECT stream per TCP connection, less CPU, HTTP/3 only, and **Tunnel MTU** / **TLS server name (SNI)** are ignored (the core uses its own fixed SNI). Listen address, port, authentication, endpoint/port, the post-quantum switch and proxy DNS settings still apply; there is no `--always-reconnect`.
 - **TCP congestion control**: choose `Do not change`, `BBR`, `CUBIC` or `Reno`. On start it checks `/proc/sys/net/ipv4/tcp_available_congestion_control` and only writes a supported algorithm; an unsupported or invalid choice fails with `invalid_congestion`. It affects router kernel TCP (the HTTP/2 transport and other TCP traffic); HTTP/3 runs over QUIC inside the upstream core, which only implements Reno and cannot be changed here.
 - **Egress region**: the upstream Go core has no API to choose a WARP egress region and no per-country node switching. The usque-app approach relies on a temporary cloud helper node to connect first and then migrate, which cannot be done on the router. This plugin only shows the actual egress IP, region and Cloudflare colo from a check; it does not select a region.
 
 ## Local proxy and authentication
 
-SOCKS5 modes (standard `socks` and `l4-socks`) default to listening on `127.0.0.1` with a shared port `1080`, and do not touch routing or DNS; there is no HTTP proxy mode. The listen address accepts IPv6 (e.g. `::`) for LAN IPv6 clients; whether the Cloudflare connection itself uses IPv4 or IPv6 follows the endpoint (a custom IPv6 endpoint or `auto6` adds `-6`), independent of the listen address. Changing the listen address exposes the proxy to every reachable client — set **Proxy username** and **Proxy password** first (both are required; setting only one fails at startup). The credentials live in `/etc/config/usque` and are passed only to the local proxy process. For proxy name resolution under SOCKS5 and L4, use **Proxy DNS resolution** and **Proxy DNS servers**.
+SOCKS5 defaults to listening on `127.0.0.1` with port `1080`, and does not touch routing or DNS; there is no HTTP proxy mode. The listen address accepts IPv6 (e.g. `::`) for LAN IPv6 clients; whether the Cloudflare connection itself uses IPv4 or IPv6 follows the endpoint (a custom IPv6 endpoint or `auto6` adds `-6`), independent of the listen address. Changing the listen address exposes the proxy to every reachable client — set **Proxy username** and **Proxy password** first (both are required; setting only one fails at startup). The credentials live in `/etc/config/usque` and are passed only to the local proxy process. For proxy name resolution under SOCKS5 and L4, use **Proxy DNS resolution** and **Proxy DNS servers**.
 
 ## Design points
 
-- **Two ways to use it**: SOCKS5 proxy (standard or L4 TCP-only) for apps that use a proxy on purpose; TUN to take over a chosen LAN device's IPv4 and IPv6, with selected ranges kept on the direct route.
+- **Two ways to use it**: SOCKS5 proxy for apps that use a proxy on purpose; TUN to take over a chosen LAN device's IPv4 and IPv6, with selected ranges kept on the direct route.
 - **State shown clearly**: account, process and routing are displayed separately; the connection check runs three paths (WARP itself, an overseas site, a domestic site) with latency and signal bars — one success does not mean long-term stability. The check runs only when you click **Check connection**; opening or refreshing the page does not start it, keeping router load low. The overview also shows the current mode, transport, endpoint, and the egress IP, region and Cloudflare colo from the latest check.
 - **Accounts are never deleted before replacement**: registration and account refresh both run serially; the old file is only replaced after the new account verifies, and a failure keeps the old account. WARP+ license binding and removal are serialized as well.
 - **Network resources have owners**: it refuses to occupy another program's policy table, mark or firewall configuration, and cleans up from the startup snapshot when stopped.

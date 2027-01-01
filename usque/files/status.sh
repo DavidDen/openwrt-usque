@@ -39,6 +39,10 @@ case "$mode" in socks | l4-socks | tun) : ;; *)
 esac
 transport=$(uci -q get usque.main.transport 2> /dev/null || true)
 case "$transport" in h2) : ;; *) transport=h3 ;; esac
+# SOCKS5 + UDP 关闭就是 L4 引擎，对外按 L4 展示
+if [ "$mode" = socks ] && [ "$(uci -q get usque.main.proxy_udp 2> /dev/null || true)" = 0 ]; then
+	mode=l4-socks
+fi
 # L4 模式只支持 HTTP/3
 case "$mode" in l4-socks) transport=h3 ;; esac
 uci -q get usque.main.route_lan 2> /dev/null | grep -qx 1 && lan_routing=true || true

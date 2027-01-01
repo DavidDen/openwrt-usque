@@ -78,10 +78,15 @@ return view.extend({
 
 		o = s.taboption('connection', form.ListValue, 'mode', _('Operating mode'));
 		o.value('socks', _('SOCKS5 · local proxy'));
-		o.value('l4-socks', _('SOCKS5 · TCP only (L4)'));
 		o.value('tun', _('TUN · network interface'));
 		o.rmempty = false;
-		o.description = _('L4 mode opens a direct HTTP/3 CONNECT stream per TCP connection, skips UDP and uses less CPU. It only supports HTTP/3 and ignores the MTU and SNI settings.');
+		o.description = _('SOCKS5 proxies TCP and UDP for apps that use it on purpose; TUN takes over the traffic of a LAN device.');
+
+		o = s.taboption('connection', form.Flag, 'proxy_udp', _('UDP forwarding'));
+		o.default = '1';
+		o.rmempty = false;
+		o.depends('mode', 'socks');
+		o.description = _('Relay UDP through MASQUE CONNECT-UDP while the SOCKS5 proxy runs. Turn it off to switch the proxy to the TCP-only L4 engine: one direct HTTP/3 CONNECT stream per TCP connection, lower CPU usage, HTTP/3 only, and the MTU and SNI settings are ignored.');
 
 		o = s.taboption('connection', form.Value, 'bind', _('Listen address'));
 		o.retain = true;
@@ -214,7 +219,9 @@ return view.extend({
 		o.value('h2', _('HTTP/2 · TCP (fallback)'));
 		o.default = 'h3';
 		o.rmempty = false;
-		o.description = _('HTTP/3 runs over UDP. Choose HTTP/2 when UDP is blocked or unstable; it connects over TCP and uses the account HTTP/2 endpoints. L4 mode only supports HTTP/3.');
+		o.depends({ mode: 'socks', proxy_udp: '1' });
+		o.depends('mode', 'tun');
+		o.description = _('HTTP/3 runs over UDP. Choose HTTP/2 when UDP is blocked or unstable; it connects over TCP and uses the account HTTP/2 endpoints. With UDP forwarding off, the proxy always uses HTTP/3.');
 
 		o = s.taboption('advanced', form.Value, 'endpoint', _('Endpoint address'));
 		o.value('', _('Auto · IPv4 address stored in the account'));
@@ -263,7 +270,7 @@ return view.extend({
 
 		o = s.taboption('advanced', form.Value, 'mtu', _('Tunnel MTU'));
 		o.placeholder = '1280';
-		o.description = _('Leave empty for 1280. Raise it only when the path supports larger packets. Not used by L4 mode.');
+		o.description = _('Leave empty for 1280. Raise it only when the path supports larger packets. Not used when UDP forwarding is off.');
 		o.validate = function (section, value) {
 			if (!value) return true;
 			return /^[0-9]{4}$/.test(value) && +value >= 1280 && +value <= 1500
@@ -273,7 +280,7 @@ return view.extend({
 
 		o = s.taboption('advanced', form.Value, 'sni', _('TLS server name (SNI)'));
 		o.placeholder = 'consumer-masque.cloudflareclient.com';
-		o.description = _('Leave empty for the upstream default. Zero Trust accounts should use zt-masque.cloudflareclient.com. L4 mode uses its own fixed name and ignores this.');
+		o.description = _('Leave empty for the upstream default. Zero Trust accounts should use zt-masque.cloudflareclient.com. When UDP forwarding is off, the proxy uses its own fixed name and ignores this.');
 		o.validate = function (section, value) {
 			if (!value) return true;
 			if (value.length > 253 || !hasNoSpace(value) || !/^[A-Za-z0-9.-]+$/.test(value))

@@ -67,7 +67,7 @@ start_service() {
 	local transport connect_port mtu sni proxy_user proxy_pass bypass_list
 	local ep_v4_field ep_v6_field ep_v4_default
 	local require_pq dns_mode dns_servers dns_list dns
-	local tcp_congestion lan_dns_enc lan_dns_doh_url
+	local tcp_congestion lan_dns_enc lan_dns_doh_url proxy_udp
 	pkg_start_blocked && return 0
 	config_load usque
 	config_get mode main mode socks
@@ -95,6 +95,12 @@ start_service() {
 	esac
 	config_get transport main transport h3
 	[ -n "$transport" ] || transport=h3
+	# SOCKS5 + UDP 关闭 = TCP-only 的 L4 引擎；L4 只支持 HTTP/3
+	config_get_bool proxy_udp main proxy_udp 1
+	if [ "$mode" = socks ] && [ "$proxy_udp" = 0 ]; then
+		mode=l4-socks
+		transport=h3
+	fi
 	case "$transport" in h3 | h2) : ;; *)
 		fail_start invalid_transport
 		return 1
