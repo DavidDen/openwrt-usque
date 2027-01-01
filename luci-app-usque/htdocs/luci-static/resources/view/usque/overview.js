@@ -155,11 +155,19 @@ return view.extend({
 			st.unavailable
 				? _('Unknown')
 				: st.mode === 'tun'
-					? st.lan_routing
+					? st.lan_routing || st.lan6_routing
 						? st.route_ready
-							? st.dns_routing
-								? _('LAN IPv4 + DNS')
-								: _('LAN IPv4 protected')
+							? st.lan_routing && st.lan6_routing
+								? st.dns_routing
+									? _('LAN IPv4 + IPv6 + DNS')
+									: _('LAN IPv4 + IPv6')
+								: st.lan6_routing
+									? st.dns_routing
+										? _('LAN IPv6 + DNS')
+										: _('LAN IPv6 protected')
+									: st.dns_routing
+										? _('LAN IPv4 + DNS')
+										: _('LAN IPv4 protected')
 							: _('Waiting for TUN')
 						: _('Manual TUN access')
 					: st.mode === 'l4-socks'

@@ -137,11 +137,18 @@ return view.extend({
 		o.retain = true;
 		o.depends('mode', 'tun');
 		o.rmempty = false;
-		o.description = _('Only forwarded IPv4 from this device goes through TUN. IPv6 stays as is.');
+		o.description = _('Only forwarded IPv4 from this device goes through TUN. IPv6 needs the LAN IPv6 option.');
+
+		o = s.taboption('tun', form.Flag, 'route_lan6', _('Route LAN IPv6'));
+		o.retain = true;
+		o.depends('mode', 'tun');
+		o.rmempty = false;
+		o.description = _('Also takes over forwarded IPv6 from the LAN device. Tunnel IPv6 is masqueraded (NAT66), so IPv6 privacy extensions do not survive the tunnel; IPv4 keeps its own option.');
 
 		o = s.taboption('tun', form.Value, 'lan_device', _('LAN device'));
 		o.retain = true;
 		o.depends({ mode: 'tun', route_lan: '1' });
+		o.depends({ mode: 'tun', route_lan6: '1' });
 		o.rmempty = false;
 		o.validate = self.validateInterface;
 		o.description = _('Use a device in the firewall LAN zone, normally br-lan.');
@@ -149,8 +156,9 @@ return view.extend({
 		o = s.taboption('tun', form.Flag, 'route_dns', _('Route LAN DNS into the tunnel'));
 		o.retain = true;
 		o.depends({ mode: 'tun', route_lan: '1' });
+		o.depends({ mode: 'tun', route_lan6: '1' });
 		o.rmempty = false;
-		o.description = _('Only this device uses the resolver inside the tunnel.');
+		o.description = _('Only this device uses the resolver inside the tunnel, for IPv4 and IPv6 queries alike.');
 
 		o = s.taboption('tun', form.ListValue, 'lan_dns_enc', _('LAN DNS encryption'));
 		o.value('off', _('Off · plain DNS through the tunnel'));
@@ -158,35 +166,44 @@ return view.extend({
 		o.default = 'off';
 		o.rmempty = false;
 		o.depends({ mode: 'tun', route_lan: '1', route_dns: '1' });
+		o.depends({ mode: 'tun', route_lan6: '1', route_dns: '1' });
 		o.description = _('For the LAN tunnel resolver, DoH forwards queries to a local DNS-over-HTTPS helper instead of plain DNS inside the tunnel. It requires the https-dns-proxy package; install it from the software page before enabling.');
 
 		o = s.taboption('tun', form.Value, 'lan_dns_doh_url', _('DoH server URL'));
 		o.placeholder = 'https://1.1.1.1/dns-query';
 		o.depends({ mode: 'tun', route_lan: '1', route_dns: '1', lan_dns_enc: 'doh' });
+		o.depends({ mode: 'tun', route_lan6: '1', route_dns: '1', lan_dns_enc: 'doh' });
 		o.description = _('HTTPS URL of the DoH server, for example https://1.1.1.1/dns-query or https://cloudflare-dns.com/dns-query.');
 		o.validate = function (section, value) {
 			if (!value) return true;
 			return isValidHttpsUrl(value, 512) ? true : _('Enter a valid https:// URL without spaces.');
 		};
 
-		o = s.taboption('tun', form.Value, 'bypass_cidrs', _('Direct bypass (IPv4 CIDRs)'));
+		o = s.taboption('tun', form.Value, 'bypass_cidrs', _('Direct bypass (IPv4/IPv6 CIDRs)'));
 		o.retain = true;
 		o.depends({ mode: 'tun', route_lan: '1' });
-		o.placeholder = '203.0.113.0/24, 198.51.100.7';
-		o.description = _('Destinations listed here skip the tunnel and keep the original route. Separate IPv4 addresses or CIDRs with commas or spaces. IPv6 is not affected.');
+		o.depends({ mode: 'tun', route_lan6: '1' });
+		o.placeholder = '203.0.113.0/24, 198.51.100.7, 2001:db8::/32';
+		o.description = _('Destinations listed here skip the tunnel and keep the original route, for both IPv4 and IPv6. Separate addresses or CIDRs with commas or spaces.');
 		o.validate = function (section, value) {
 			if (!value) return true;
 			var items = value.split(/[\s,]+/).filter(function (item) {
 				return item.length > 0;
 			});
 			for (var i = 0; i < items.length; i++) {
-				var match = /^(\d{1,3}(?:\.\d{1,3}){3})(?:\/(\d{1,2}))?$/.exec(items[i]);
-				if (!match) return _('Each direct bypass entry must be a valid IPv4 address or CIDR.');
-				var parts = match[1].split('.');
-				for (var j = 0; j < parts.length; j++)
-					if (+parts[j] > 255) return _('Each direct bypass entry must be a valid IPv4 address or CIDR.');
-				if (match[2] !== undefined && +match[2] > 32)
-					return _('Each direct bypass entry must be a valid IPv4 address or CIDR.');
+				if (items[i].indexOf(':') !== -1) {
+					var v6 = items[i].split('/');
+					if (v6.length > 2 || !isValidAddress(v6[0])) return _('Each direct bypass entry must be a valid IPv4 or IPv6 address or CIDR.');
+					if (v6.length === 2 && (!/^\d{1,3}$/.test(v6[1]) || +v6[1] > 128)) return _('Each direct bypass entry must be a valid IPv4 or IPv6 address or CIDR.');
+				} else {
+					var match = /^(\d{1,3}(?:\.\d{1,3}){3})(?:\/(\d{1,2}))?$/.exec(items[i]);
+					if (!match) return _('Each direct bypass entry must be a valid IPv4 or IPv6 address or CIDR.');
+					var parts = match[1].split('.');
+					for (var j = 0; j < parts.length; j++)
+						if (+parts[j] > 255) return _('Each direct bypass entry must be a valid IPv4 or IPv6 address or CIDR.');
+					if (match[2] !== undefined && +match[2] > 32)
+						return _('Each direct bypass entry must be a valid IPv4 or IPv6 address or CIDR.');
+				}
 			}
 			return true;
 		};

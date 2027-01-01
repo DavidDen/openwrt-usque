@@ -28,8 +28,8 @@ No provider, no subscription, no Cloudflare account, and no hand-written configu
 | --- | --- |
 | Change your egress IP; ordinary web browsing goes over the Cloudflare line | No country or egress-region selection (Cloudflare picks the nearest egress; the UI only shows the actual one) |
 | Encrypt this leg of the connection, with a choice of HTTP/3 or HTTP/2 (L4 mode is HTTP/3 only) | No domain-based split routing; it cannot decide per-site whether to proxy or go direct. TUN only supports IPv4 CIDR bypass |
-| Local SOCKS5 proxy (standard or L4 TCP-only, with optional username and password), or route a chosen LAN device's IPv4 through the tunnel | No geo-unblocking; streaming services still detect your region |
-| Endpoint subscription list, mandatory post-quantum key exchange, DoH for LAN DNS, TCP congestion control, custom endpoint/port/SNI, WARP+ license binding and Zero Trust team-token registration | Not a full-device, full-protocol VPN: IPv6 is untouched and ordinary local requests are not captured automatically; no HTTP proxy mode |
+| Local SOCKS5 proxy (standard or L4 TCP-only, with optional username and password, IPv6 listen support), or route a chosen LAN device's IPv4/IPv6 through the tunnel | No geo-unblocking; streaming services still detect your region; IPv6 takeover is NAT66 masquerade, so privacy-extension addresses do not survive the tunnel |
+| Endpoint subscription list, mandatory post-quantum key exchange, DoH for LAN DNS, TCP congestion control, custom endpoint/port/SNI, WARP+ license binding and Zero Trust team-token registration | Not a full-device, full-protocol VPN: ordinary local requests are not captured automatically; no HTTP proxy mode. HTTP/3 QUIC congestion control is fixed to Reno upstream and cannot be switched |
 
 If you need per-site routing, node selection, or provider subscriptions, use something like Clash / mihomo. Usque is just one fixed egress pipe: good enough and hassle-free, but no replacement for a full proxy setup; endpoint subscriptions only switch the entry point from your own HTTPS list, not provider nodes.
 
@@ -106,11 +106,11 @@ Set an HTTPS plain-text list URL under **Endpoint subscription URL** on the **Tr
 
 ## Local proxy and authentication
 
-SOCKS5 modes (standard `socks` and `l4-socks`) listen only on `127.0.0.1` with a shared default port `1080` (**Listen port** is shared by both SOCKS5 modes), and do not touch routing or DNS; there is no HTTP proxy mode. Changing the listen address exposes the proxy to every reachable client — set **Proxy username** and **Proxy password** first (both are required; setting only one fails at startup). The credentials live in `/etc/config/usque` and are passed only to the local proxy process. For proxy name resolution under SOCKS5 and L4, use **Proxy DNS resolution** and **Proxy DNS servers**.
+SOCKS5 modes (standard `socks` and `l4-socks`) default to listening on `127.0.0.1` with a shared port `1080`, and do not touch routing or DNS; there is no HTTP proxy mode. The listen address accepts IPv6 (e.g. `::`) for LAN IPv6 clients; whether the Cloudflare connection itself uses IPv4 or IPv6 follows the endpoint (a custom IPv6 endpoint or `auto6` adds `-6`), independent of the listen address. Changing the listen address exposes the proxy to every reachable client — set **Proxy username** and **Proxy password** first (both are required; setting only one fails at startup). The credentials live in `/etc/config/usque` and are passed only to the local proxy process. For proxy name resolution under SOCKS5 and L4, use **Proxy DNS resolution** and **Proxy DNS servers**.
 
 ## Design points
 
-- **Two ways to use it**: SOCKS5 proxy (standard or L4 TCP-only) for apps that use a proxy on purpose; TUN to take over a chosen LAN device's IPv4, with selected IPv4 ranges kept on the direct route.
+- **Two ways to use it**: SOCKS5 proxy (standard or L4 TCP-only) for apps that use a proxy on purpose; TUN to take over a chosen LAN device's IPv4 and IPv6, with selected ranges kept on the direct route.
 - **State shown clearly**: account, process and routing are displayed separately; the connection check runs three paths (WARP itself, an overseas site, a domestic site) with latency and signal bars — one success does not mean long-term stability. The check runs only when you click **Check connection**; opening or refreshing the page does not start it, keeping router load low. The overview also shows the current mode, transport, endpoint, and the egress IP, region and Cloudflare colo from the latest check.
 - **Accounts are never deleted before replacement**: registration and account refresh both run serially; the old file is only replaced after the new account verifies, and a failure keeps the old account. WARP+ license binding and removal are serialized as well.
 - **Network resources have owners**: it refuses to occupy another program's policy table, mark or firewall configuration, and cleans up from the startup snapshot when stopped.
@@ -180,8 +180,9 @@ The account lives in `/etc/usque/config.json`, directory mode `700`, file mode `
 
 - Pick a TUN name not used by another network; the LAN device should belong to the firewall `lan` zone, `br-lan` by default.
 - With LAN takeover on, only forwarded IPv4 from the chosen device is handled. Private addresses, `100.64.0.0/10`, multicast and the WARP endpoint keep their original paths.
-- **Direct bypass**: list IPv4 addresses or CIDRs (comma or space separated, e.g. `203.0.113.0/24, 198.51.100.7`) to keep those destinations on the original route instead of the tunnel. IPv4 only; IPv6 is not taken over anyway.
-- **IPv6 is unchanged**; router DNS is unchanged too unless the DNS option is ticked.
+- **Direct bypass**: list IPv4/IPv6 addresses or CIDRs (comma or space separated, e.g. `203.0.113.0/24, 198.51.100.7, 2001:db8::/32`) to keep those destinations on the original route instead of the tunnel, for both families.
+- **LAN IPv6 takeover**: with `Route LAN IPv6` ticked, forwarded IPv6 from the device also enters the tunnel (a separate `ip -6` policy rule sharing table 257 and mark `0x7573`). Tunnel IPv6 is NAT66-masqueraded via the firewall `masq6` option, so the egress is the tunnel's IPv6; the side effect is that clients' IPv6 privacy-extension addresses do not survive the tunnel. Link-local, ULA, multicast and the WARP endpoint stay direct by default. Ticking only IPv6 without IPv4 is allowed.
+- **IPv6 DNS**: DNS takeover applies to IPv4 and IPv6 queries alike (the port rewrite covers both); router DNS is unchanged unless the DNS option is ticked.
 - With **Route LAN DNS into the tunnel** ticked, the chosen device's DNS goes through the in-tunnel resolvers (`1.1.1.1` / `1.0.0.1`); other clients and the router's own DNS are unaffected. This works by temporarily rewriting the query destination port, without touching the system's existing DNS hijack rules, and it reverts automatically on stop; setting **LAN DNS encryption** to `DoH` additionally sends queries through a local `https-dns-proxy` (install it separately).
 - Do not treat it as a full-protocol, full-device VPN.
 - The router's main default route is untouched. If the standalone table `257`, mark `0x7573`, or priorities `25700/25701` are taken by another program, takeover is refused.

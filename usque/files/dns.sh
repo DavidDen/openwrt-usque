@@ -14,9 +14,11 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 cmd=${1:-}
 token=${2:-}
 lan=${3:-}
+lan6=${4:-0}
+case "$lan6" in 0 | 1) : ;; *) lan6=0 ;; esac
 
 case "$cmd" in on | off) : ;; *)
-	echo 'usque: dns.sh on <token> <lan> | off <token>' >&2
+	echo 'usque: dns.sh on <token> <lan> [lan6] | off <token>' >&2
 	exit 1
 	;;
 esac
@@ -129,7 +131,8 @@ nft_dns_off() {
 	nft delete chain inet usque dnsout > /dev/null 2>&1 || true
 }
 
-# 隧道解析器自己出网也要打标，否则会走原默认路由，等于没做
+# 隧道解析器自己出网也要打标，否则会走原默认路由，等于没做。
+# LAN IPv6 接管时，IPv6 的 53 端口查询同样改写到本地解析器。
 nft_dns_on() {
 	nft_dns_off
 	nft -f - << EOF
@@ -138,6 +141,9 @@ table inet usque {
 		type nat hook prerouting priority dstnat - 10; policy accept;
 		iifname "$lan" meta nfproto ipv4 udp dport 53 redirect to :$USQUE_DNS_PORT
 		iifname "$lan" meta nfproto ipv4 tcp dport 53 redirect to :$USQUE_DNS_PORT
+$(if [ "$lan6" = 1 ]; then
+printf '		iifname "%s" meta nfproto ipv6 udp dport 53 redirect to :%s\n		iifname "%s" meta nfproto ipv6 tcp dport 53 redirect to :%s\n' "$lan" "$USQUE_DNS_PORT" "$lan" "$USQUE_DNS_PORT"
+fi)
 	}
 	chain dnsout {
 		type route hook output priority mangle; policy accept;

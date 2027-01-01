@@ -7,6 +7,9 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 cmd=${1:-}
 iface=${2:-}
 token=${3:-}
+# 第 4 个参数：LAN IPv6 接管（1 时启用 masq6，并不再限定 family=ipv4）
+lan6=${4:-0}
+case "$lan6" in 0 | 1) : ;; *) lan6=0 ;; esac
 if [ "$cmd" = off ]; then
 	token=${2:-}
 	iface=
@@ -122,12 +125,25 @@ on)
 		! uci set firewall.usque_zone.forward=REJECT ||
 		! uci set firewall.usque_zone.masq=1 ||
 		! uci set firewall.usque_zone.mtu_fix=1 ||
-		! uci set firewall.usque_zone.family=ipv4 ||
 		! uci set firewall.usque_lan=forwarding ||
 		! uci set firewall.usque_lan.src=lan ||
 		! uci set firewall.usque_lan.dest=usque; then
 		restore_snapshot || true
 		exit 1
+	fi
+	# IPv4-only 时 family 限定为 ipv4；开启 LAN IPv6 接管后放开双栈并加 masq6
+	if [ "$lan6" = 1 ]; then
+		uci -q delete firewall.usque_zone.family > /dev/null 2>&1 || true
+		uci set firewall.usque_zone.masq6=1 || {
+			restore_snapshot || true
+			exit 1
+		}
+	else
+		uci -q delete firewall.usque_zone.masq6 > /dev/null 2>&1 || true
+		uci set firewall.usque_zone.family=ipv4 || {
+			restore_snapshot || true
+			exit 1
+		}
 	fi
 	if ! uci commit firewall || ! fw4 reload; then
 		restore_snapshot || true

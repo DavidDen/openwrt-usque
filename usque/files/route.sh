@@ -10,13 +10,15 @@ lan=${4:-}
 route_lan=${5:-0}
 endpoint=${6:-}
 route_dns=${7:-0}
+route_lan6=${8:-0}
 
 valid_route() {
 	safe_token "$token" && valid_ifname "$iface" && [ "$iface" != lo ] && [ "$iface" != br-lan ] || return 1
 	case "$route_lan" in 0 | 1) : ;; *) return 1 ;; esac
+	case "$route_lan6" in 0 | 1) : ;; *) return 1 ;; esac
 	case "$route_dns" in 0 | 1) : ;; *) return 1 ;; esac
-	[ "$route_dns" = 1 ] && [ "$route_lan" != 1 ] && return 1
-	if [ "$route_lan" = 1 ]; then
+	[ "$route_dns" = 1 ] && [ "$route_lan" != 1 ] && [ "$route_lan6" != 1 ] && return 1
+	if [ "$route_lan" = 1 ] || [ "$route_lan6" = 1 ]; then
 		valid_ifname "$lan" && [ "$lan" != "$iface" ] && valid_endpoint "$endpoint" || return 1
 	fi
 }
@@ -25,7 +27,7 @@ check_devices() {
 	if [ -e "/sys/class/net/$iface" ]; then
 		ip -d link show dev "$iface" 2> /dev/null | grep -Eq '(^|[[:space:]])tun([[:space:]]|$)' || return 1
 	fi
-	if [ "$route_lan" = 1 ]; then [ -d "/sys/class/net/$lan" ]; fi
+	if [ "$route_lan" = 1 ] || [ "$route_lan6" = 1 ]; then [ -d "/sys/class/net/$lan" ]; fi
 }
 
 owner_cleanup_locked() {
@@ -40,6 +42,9 @@ owner_cleanup_locked() {
 	while ip -4 rule del oif "$state_iface" lookup "$USQUE_TABLE" priority "$USQUE_PRIO_OIF" 2> /dev/null; do :; done
 	ip -4 route del blackhole default metric 42760 table "$USQUE_TABLE" 2> /dev/null || true
 	ip -4 route del default dev "$state_iface" metric 10 table "$USQUE_TABLE" 2> /dev/null || true
+	while ip -6 rule del fwmark "$USQUE_MARK" lookup "$USQUE_TABLE" priority "$USQUE_PRIO" 2> /dev/null; do :; done
+	ip -6 route del blackhole default metric 42760 table "$USQUE_TABLE" 2> /dev/null || true
+	ip -6 route del default dev "$state_iface" metric 10 table "$USQUE_TABLE" 2> /dev/null || true
 	if nft list table inet usque 2> /dev/null | grep -q 'comment "managed-by-usque"'; then nft delete table inet usque; fi
 	if [ "$(cat "$USQUE_INSTANCE" 2> /dev/null || true)" = "$state_token" ]; then rm -f "$USQUE_INSTANCE"; fi
 	rm -f "$USQUE_ROUTE_STATE"
@@ -60,17 +65,32 @@ sweep_orphans() {
 	ip -4 rule del priority "$USQUE_PRIO_OIF" > /dev/null 2>&1 || true
 	ip -4 route del blackhole default metric 42760 table "$USQUE_TABLE" > /dev/null 2>&1 || true
 	ip -4 route del default dev "$iface" metric 10 table "$USQUE_TABLE" > /dev/null 2>&1 || true
+	ip -6 rule del priority "$USQUE_PRIO" > /dev/null 2>&1 || true
+	ip -6 route del blackhole default metric 42760 table "$USQUE_TABLE" > /dev/null 2>&1 || true
+	ip -6 route del default dev "$iface" metric 10 table "$USQUE_TABLE" > /dev/null 2>&1 || true
 	if nft list table inet usque 2> /dev/null | grep -q 'comment "managed-by-usque"'; then nft delete table inet usque; fi
 	rm -f "$USQUE_ROUTE_STATE"
 }
 
-# 直连列表：先有私网与 WARP 端点，再并入用户配置的 IPv4/CIDR（单个地址按 /32），去重后写进 nft 集合
+# 直连列表：先有私网与 WARP 端点，再并入用户配置的 IPv4/CIDR（单个地址按 /32）、
+# IPv6/CIDR（单个地址按 /128），去重后分别写进 nft 集合
 append_bypass() {
 	local cidr
 	cidr=$1
-	case "$cidr" in */*) : ;; *) cidr="$cidr/32" ;; esac
-	case ", $bypass_v4, " in *", $cidr, "*) return 0 ;; esac
-	bypass_v4="$bypass_v4, $cidr"
+	case ", $bypass_all, " in *", $cidr, "*) return 0 ;; esac
+	bypass_all="$bypass_all, $cidr"
+	case "$cidr" in
+	*:*)
+		case "$cidr" in */*) : ;; *) cidr="$cidr/128" ;; esac
+		case ", $bypass_v6, " in *", $cidr, "*) return 0 ;; esac
+		bypass_v6="$bypass_v6, $cidr"
+		;;
+	*)
+		case "$cidr" in */*) : ;; *) cidr="$cidr/32" ;; esac
+		case ", $bypass_v4, " in *", $cidr, "*) return 0 ;; esac
+		bypass_v4="$bypass_v4, $cidr"
+		;;
+	esac
 }
 
 case "$cmd" in
@@ -111,26 +131,41 @@ prepare)
 		echo route_table_conflict >&2
 		exit 1
 	fi
+	if [ "$route_lan6" = 1 ]; then
+		rules6=$(ip -6 rule show)
+		if printf '%s\n' "$rules6" | grep -Eq "fwmark (${USQUE_MARK}|0x7573)|(^|[[:space:]])25700:"; then
+			release_lock
+			echo route_rule_conflict >&2
+			exit 1
+		fi
+		if [ -n "$(ip -6 route show table "$USQUE_TABLE")" ]; then
+			release_lock
+			echo route_table_conflict >&2
+			exit 1
+		fi
+	fi
 	if nft list table inet usque > /dev/null 2>&1; then
 		if nft list table inet usque | grep -q 'comment "managed-by-usque"'; then
 			nft delete table inet usque
-		elif [ "$route_lan" = 1 ]; then
+		elif [ "$route_lan" = 1 ] || [ "$route_lan6" = 1 ]; then
 			release_lock
 			echo nft_conflict >&2
 			exit 1
 		fi
 	fi
 	tmp="$USQUE_ROUTE_STATE.$$"
-	printf '%s %s %s %s %s %s\n' "$token" "$iface" "${lan:-br-lan}" "$route_lan" "${endpoint:-0.0.0.0}" "$route_dns" > "$tmp"
+	printf '%s %s %s %s %s %s %s\n' "$token" "$iface" "${lan:-br-lan}" "$route_lan" "${endpoint:-0.0.0.0}" "$route_dns" "$route_lan6" > "$tmp"
 	chmod 600 "$tmp"
 	mv -f "$tmp" "$USQUE_ROUTE_STATE"
 	ip -4 route add blackhole default metric 42760 table "$USQUE_TABLE"
 	[ "$route_lan" = 1 ] && ip -4 rule add fwmark "$USQUE_MARK" lookup "$USQUE_TABLE" priority "$USQUE_PRIO"
+	[ "$route_lan6" = 1 ] && ip -6 route add blackhole default metric 42760 table "$USQUE_TABLE"
+	[ "$route_lan6" = 1 ] && ip -6 rule add fwmark "$USQUE_MARK" lookup "$USQUE_TABLE" priority "$USQUE_PRIO"
 
 	ip -4 rule add oif "$iface" lookup "$USQUE_TABLE" priority "$USQUE_PRIO_OIF"
 	release_lock
-	if [ "$route_lan" = 1 ]; then
-		if ! /usr/share/usque/fw.sh on "$iface" "$token"; then
+	if [ "$route_lan" = 1 ] || [ "$route_lan6" = 1 ]; then
+		if ! /usr/share/usque/fw.sh on "$iface" "$token" "$route_lan6"; then
 			acquire_lock
 			owner_cleanup_locked "$token"
 			release_lock
@@ -145,7 +180,10 @@ prepare)
 			exit 1
 		fi
 		bypass_v4="0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4"
+		bypass_v6="fe80::/10, fc00::/7, ff00::/8"
+		bypass_all=
 		if valid_ipv4 "$endpoint"; then append_bypass "$endpoint"; fi
+		if valid_ipv6 "$endpoint"; then append_bypass "$endpoint"; fi
 		for cidr in $(printf '%s' "$bypass_user" | tr ',' ' '); do append_bypass "$cidr"; done
 		nft -f - << EOF
 table inet usque {
@@ -153,13 +191,15 @@ table inet usque {
  chain prerouting {
   type filter hook prerouting priority mangle; policy accept;
   iifname "$lan" ip daddr { $bypass_v4 } return
+  iifname "$lan" ip6 daddr { $bypass_v6 } return
   meta nfproto ipv4 iifname "$lan" meta mark set $USQUE_MARK
+  meta nfproto ipv6 iifname "$lan" meta mark set $USQUE_MARK
  }
 }
 EOF
 		release_lock
 	fi
-	if [ "$route_dns" = 1 ] && ! dns_out=$(/usr/share/usque/dns.sh on "$token" "$lan" 2>&1); then
+	if [ "$route_dns" = 1 ] && ! dns_out=$(/usr/share/usque/dns.sh on "$token" "$lan" "$route_lan6" 2>&1); then
 		[ -n "$dns_out" ] && printf '%s\n' "$dns_out" >&2
 		acquire_lock
 		owner_cleanup_locked "$token"
@@ -185,13 +225,15 @@ run)
 		fi
 		if [ -d "/sys/class/net/$iface" ]; then
 			ip -4 route replace default dev "$iface" metric 10 table "$USQUE_TABLE" 2> /dev/null || true
+			[ "$route_lan6" = 1 ] && ip -6 route replace default dev "$iface" metric 10 table "$USQUE_TABLE" 2> /dev/null || true
 			delay=2
 		else
 			ip -4 route del default dev "$iface" metric 10 table "$USQUE_TABLE" 2> /dev/null || true
+			[ "$route_lan6" = 1 ] && ip -6 route del default dev "$iface" metric 10 table "$USQUE_TABLE" 2> /dev/null || true
 			delay=1
 		fi
 		release_lock
-		[ "$route_dns" != 1 ] || dns_alive || /usr/share/usque/dns.sh on "$token" "$lan" || true
+		[ "$route_dns" != 1 ] || dns_alive || /usr/share/usque/dns.sh on "$token" "$lan" "$route_lan6" || true
 		sleep "$delay"
 	done
 	acquire_lock

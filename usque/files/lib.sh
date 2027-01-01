@@ -131,6 +131,22 @@ valid_cidr() {
 	valid_ipv4 "$addr"
 }
 
+# 含前缀长度的 IPv6 CIDR，或单个 IPv6 地址（route.sh 按 /128 处理）
+valid_cidr6() {
+	local addr prefix
+	addr=${1%/*}
+	prefix=
+	case "$1" in
+	*/*)
+		prefix=${1#*/}
+		case "$prefix" in '' | *[!0-9]*) return 1 ;; esac
+		prefix=$(printf '%s' "$prefix" | sed 's/^0*\([0-9]\)/\1/')
+		[ "${#prefix}" -le 3 ] && [ "$prefix" -le 128 ] || return 1
+		;;
+	esac
+	valid_ipv6 "$addr"
+}
+
 valid_bypass_list() {
 	local item oldifs
 	oldifs=$IFS
@@ -139,7 +155,7 @@ valid_bypass_list() {
 	set -- $1
 	IFS=$oldifs
 	for item in "$@"; do
-		valid_cidr "$item" || return 1
+		valid_cidr "$item" || valid_cidr6 "$item" || return 1
 	done
 }
 
@@ -232,13 +248,18 @@ valid_instance() {
 read_route_state() {
 	[ -f "$USQUE_ROUTE_STATE" ] || return 1
 	oldifs=$IFS
-	IFS=' ' read -r state_token state_iface state_lan state_route_lan state_endpoint state_route_dns < "$USQUE_ROUTE_STATE"
+	IFS=' ' read -r state_token state_iface state_lan state_route_lan state_endpoint state_route_dns rest < "$USQUE_ROUTE_STATE"
 	IFS=$oldifs
 	safe_token "$state_token" && valid_ifname "$state_iface" && valid_ifname "$state_lan" || return 1
 	case "$state_route_lan" in 0 | 1) : ;; *) return 1 ;; esac
 	case "${state_route_dns:-0}" in '' | 0) state_route_dns=0 ;; 1) : ;; *) return 1 ;; esac
-	if [ "$state_route_lan" = 1 ]; then valid_endpoint "$state_endpoint" || return 1; fi
-	[ "$state_route_dns" = 1 ] && [ "$state_route_lan" != 1 ] && return 1
+	# 第 7 个字段是 LAN IPv6 接管；旧格式（6 个字段）视为 0
+	case "${rest:-0}" in '' | 0) rest=0 ;; 1) : ;; *) return 1 ;; esac
+	state_route_lan6=$rest
+	if [ "$state_route_lan" = 1 ] || [ "$state_route_lan6" = 1 ]; then
+		valid_endpoint "$state_endpoint" || return 1
+	fi
+	[ "$state_route_dns" = 1 ] && [ "$state_route_lan" != 1 ] && [ "$state_route_lan6" != 1 ] && return 1
 	return 0
 }
 

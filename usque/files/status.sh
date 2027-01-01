@@ -14,6 +14,7 @@ mode=unknown
 transport=h3
 error=
 lan_routing=false
+lan6_routing=false
 dns_routing=false
 endpoint_used=
 pid=0
@@ -41,6 +42,7 @@ case "$transport" in h2) : ;; *) transport=h3 ;; esac
 # L4 模式只支持 HTTP/3
 case "$mode" in l4-socks) transport=h3 ;; esac
 uci -q get usque.main.route_lan 2> /dev/null | grep -qx 1 && lan_routing=true || true
+uci -q get usque.main.route_lan6 2> /dev/null | grep -qx 1 && lan6_routing=true || true
 # 版本由包写入文件；页面每 5 秒轮询一次，不能每次都去启动核心
 version=$(tr -cd '0-9A-Za-z._+-' < /usr/share/usque/version 2> /dev/null || true)
 endpoint_used=$(uci -q get usque.main.endpoint 2> /dev/null || true)
@@ -84,4 +86,4 @@ if [ -s /var/run/usque/error ]; then
 	last_error=$(cat /var/run/usque/error)
 	case "$last_error" in account_missing | account_invalid | invalid_mode | invalid_interface | invalid_bind | invalid_port | route_failed | firewall_failed | lan_zone_mismatch | dns_failed | invalid_endpoint | invalid_transport | invalid_mtu | invalid_sni | invalid_proxy_auth | invalid_bypass | invalid_dns | invalid_congestion | dns_helper_missing) error=$last_error ;; esac
 fi
-printf '{"registered":%s,"running":%s,"pid":%s,"version":"%s","ui_version":"%s","mode":"%s","transport":"%s","tun_present":%s,"route_ready":%s,"lan_routing":%s,"dns_routing":%s,"enabled":%s,"error":"%s","endpoint":"%s"}\n' "$registered" "$running" "$pid" "$version" "$ui_version" "$mode" "$transport" "$tun_present" "$route_ready" "$lan_routing" "$dns_routing" "$enabled" "$error" "$endpoint_used"
+printf '{"registered":%s,"running":%s,"pid":%s,"version":"%s","ui_version":"%s","mode":"%s","transport":"%s","tun_present":%s,"route_ready":%s,"lan_routing":%s,"lan6_routing":%s,"dns_routing":%s,"enabled":%s,"error":"%s","endpoint":"%s"}\n' "$registered" "$running" "$pid" "$version" "$ui_version" "$mode" "$transport" "$tun_present" "$route_ready" "$lan_routing" "$lan6_routing" "$dns_routing" "$enabled" "$error" "$endpoint_used"
