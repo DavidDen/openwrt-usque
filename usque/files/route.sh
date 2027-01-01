@@ -17,7 +17,8 @@ valid_route() {
 	case "$route_lan" in 0 | 1) : ;; *) return 1 ;; esac
 	case "$route_lan6" in 0 | 1) : ;; *) return 1 ;; esac
 	case "$route_dns" in 0 | 1) : ;; *) return 1 ;; esac
-	[ "$route_dns" = 1 ] && [ "$route_lan" != 1 ] && [ "$route_lan6" != 1 ] && return 1
+	# DNS 接管可以独立于流量接管：只劫持该 LAN 设备的 53 端口
+	if [ "$route_dns" = 1 ]; then valid_ifname "$lan" || return 1; fi
 	if [ "$route_lan" = 1 ] || [ "$route_lan6" = 1 ]; then
 		valid_ifname "$lan" && [ "$lan" != "$iface" ] && valid_endpoint "$endpoint" || return 1
 	fi
@@ -147,7 +148,7 @@ prepare)
 	if nft list table inet usque > /dev/null 2>&1; then
 		if nft list table inet usque | grep -q 'comment "managed-by-usque"'; then
 			nft delete table inet usque
-		elif [ "$route_lan" = 1 ] || [ "$route_lan6" = 1 ]; then
+		elif [ "$route_lan" = 1 ] || [ "$route_lan6" = 1 ] || [ "$route_dns" = 1 ]; then
 			release_lock
 			echo nft_conflict >&2
 			exit 1
@@ -158,7 +159,10 @@ prepare)
 	chmod 600 "$tmp"
 	mv -f "$tmp" "$USQUE_ROUTE_STATE"
 	ip -4 route add blackhole default metric 42760 table "$USQUE_TABLE"
-	[ "$route_lan" = 1 ] && ip -4 rule add fwmark "$USQUE_MARK" lookup "$USQUE_TABLE" priority "$USQUE_PRIO"
+	# fwmark 规则在 DNS-only 下也需要：隧道解析器自己的查询靠它进隧道
+	if [ "$route_lan" = 1 ] || [ "$route_dns" = 1 ]; then
+		ip -4 rule add fwmark "$USQUE_MARK" lookup "$USQUE_TABLE" priority "$USQUE_PRIO"
+	fi
 	[ "$route_lan6" = 1 ] && ip -6 route add blackhole default metric 42760 table "$USQUE_TABLE"
 	[ "$route_lan6" = 1 ] && ip -6 rule add fwmark "$USQUE_MARK" lookup "$USQUE_TABLE" priority "$USQUE_PRIO"
 
@@ -199,14 +203,22 @@ table inet usque {
 EOF
 		release_lock
 	fi
-	if [ "$route_dns" = 1 ] && ! dns_out=$(/usr/share/usque/dns.sh on "$token" "$lan" "$route_lan6" 2>&1); then
-		[ -n "$dns_out" ] && printf '%s\n' "$dns_out" >&2
-		acquire_lock
-		owner_cleanup_locked "$token"
-		release_lock
-		/usr/share/usque/dns.sh off "$token" || true
-		/usr/share/usque/fw.sh off "$token" || true
-		exit 1
+	if [ "$route_dns" = 1 ]; then
+		# DNS-only 时 table inet usque 还不存在，先建托管表，DNS 链才挂得进来
+		nft list table inet usque > /dev/null 2>&1 || nft -f - << EOF
+table inet usque {
+ comment "managed-by-usque"
+}
+EOF
+		if ! dns_out=$(/usr/share/usque/dns.sh on "$token" "$lan" "$route_lan6" 2>&1); then
+			[ -n "$dns_out" ] && printf '%s\n' "$dns_out" >&2
+			acquire_lock
+			owner_cleanup_locked "$token"
+			release_lock
+			/usr/share/usque/dns.sh off "$token" || true
+			/usr/share/usque/fw.sh off "$token" || true
+			exit 1
+		fi
 	fi
 	;;
 run)

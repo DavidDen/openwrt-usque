@@ -81,8 +81,8 @@ if [ "$mode" = tun ]; then
 fi
 if [ "$mode" = tun ] && [ "$running" = true ] && [ "$tun_present" != true ]; then error=tun_missing; fi
 
-# DNS 接管只在服务真的跑起来时才算数
-if [ "$running" = true ] && [ "$lan_routing" = true ] &&
+# DNS 接管只在服务真的跑起来时才算数（DNS-only 模式也计入）
+if [ "$running" = true ] &&
 	uci -q get usque.main.route_dns 2> /dev/null | grep -qx 1 && dns_alive; then
 	dns_routing=true
 fi

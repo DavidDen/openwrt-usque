@@ -89,6 +89,16 @@ snapshot_sections() {
 	grep -qx 'package firewall' "$1"
 }
 
+# 开机时防火墙子系统可能还没就绪，fw4 reload 会失败：重试 3 次（每次间隔 2 秒）
+fw4_reload() {
+	n=0
+	while ! fw4 reload > /dev/null 2>&1; do
+		n=$((n + 1))
+		[ "$n" -lt 3 ] || return 1
+		sleep 2
+	done
+}
+
 restore_snapshot() {
 	uci -q delete firewall.usque_lan > /dev/null 2>&1 || true
 	uci -q delete firewall.usque_zone > /dev/null 2>&1 || true
@@ -96,7 +106,7 @@ restore_snapshot() {
 		uci -m import firewall < "$snapshot" || return 1
 	fi
 	uci commit firewall || return 1
-	fw4 reload > /dev/null 2>&1 || return 1
+	fw4_reload || return 1
 }
 
 tmpdir=$(mktemp -d /tmp/usque-firewall.XXXXXX)
@@ -145,7 +155,7 @@ on)
 			exit 1
 		}
 	fi
-	if ! uci commit firewall || ! fw4 reload; then
+	if ! uci commit firewall || ! fw4_reload; then
 		restore_snapshot || true
 		exit 1
 	fi
@@ -153,7 +163,7 @@ on)
 off)
 	uci -q delete firewall.usque_lan > /dev/null 2>&1 || true
 	uci -q delete firewall.usque_zone > /dev/null 2>&1 || true
-	if ! uci commit firewall || ! fw4 reload; then
+	if ! uci commit firewall || ! fw4_reload; then
 		restore_snapshot || true
 		exit 1
 	fi
